@@ -1,0 +1,125 @@
+# VODKA GTX 1660 (DXR Tier 1.0 Lighting Fix)
+
+An independent standalone repository based on **VODKA 0.7.0** ([skuza-oss/vodka](https://github.com/skuza-oss/vodka)) and **larp** ([larpcity/larp](https://github.com/larpcity/larp)), patched to fix pitch-black indirect lighting and `0x80070057` ray-query shader refusals on **NVIDIA GTX 1660 / 1650 / 10-series** GPUs (DXR Tier 1.0, without hardware Tier 1.1 inline ray queries).
+
+Licensed under **GNU GPL-3.0-or-later** ([LICENSE](LICENSE)).
+
+> **Disclaimer:** This repository and its release ZIP contain **no original game files, game code, game assets, saves, caches, or proprietary SDK binaries**. Supply your own copy of the Xbox Series title. This project is independent of the game's developer and publisher.
+
+---
+
+## What Was Changed (vs. VODKA 0.7.0)
+
+GPUs below DXR Tier 1.1 (such as GTX 1660 6 GB) lack `D3D12_RAYTRACING_TIER_1_1` inline `RayQuery` support. On upstream VODKA 0.7.0, replacement shaders that use ray queries are rejected by D3D12 with `0x80070057`, leaving diffuse indirect lighting and reflections broken or pitch black.
+
+Key modifications in this repository:
+
+- **`crates/larp-gpu/src/host.rs`**: Added `host_if_initialized()` and `raytracing_tier(device)` to query the active adapter's DXR tier.
+- **`crates/larp-gpu/src/rt.rs`**: Added `host_queries()`, returning `false` on GPUs below DXR Tier 1.1.
+- **`crates/larp-gpu/src/ambient.rs`**, **`draw.rs`**, **`pipeline.rs`**, **`pipeline/make.rs`**:
+  - Added and wired an indirect lighting & SSAO stand-in pass (`SHARE = 1.35`, `N = 8` samples, `LARP_AMBIENT` / `LARP_AMBIENT_SHADE`) into `State::dispatch` and `State::indirect` (`Role::Miss`).
+  - Added **`Role::Air`** (`CS_AccumulateLocalLightInscatteringVolume` / `CS_RayMiss_Volumetrics` / `CS_VolumetricFog_Temporal`) to cap blown-out blue indoor fog/volumetrics against room radiance (`LARP_AMBIENT_AIR`, default `1.2`).
+  - Optimized GPU pass occupancy (`32x18` cell grid, parallel `groupshared` tree reduction in `mean`, `8x8` Turing-warp `groupshared`-tiled `gather`, sky early-out in `raise`, `rsqrt`, and targeted per-resource `D3D12_RESOURCE_UAV_BARRIER`s).
+- **`crates/larp-gpu/src/shadow.rs` & `texheap.rs`** (6 GB VRAM Spill & Stutter Fix):
+  - Capped `title memory copies` on `< 6 GiB` VRAM budgets to `384 MiB` (`LARP_CARD_COPIES_MB`) so copies do not push streamed textures into shared system RAM over PCIe.
+  - Reduced D3D12MA texture pool blocks to `16 MiB` on `< 6 GiB` VRAM budgets (`LARP_TEX_BLOCK_MB`) to cut `heaps' free space` slack.
+- **`crates/larp-gpu/src/shader_replace.rs`**, **`shaders/tier10/`**, **`apps/larp/build.rs`**:
+  - Bundled 64 pre-compiled DXR Tier 1.0 replacement shaders (`shaders/tier10/*.dxil`).
+  - Updated `shader_replace.rs` to select `tier10/` variants when `!host_queries` and strip unsupported RTAS / structure-walk root signature bindings (`is_rtas_slot`, `SLOT_MEMORY`, `SLOT_FAULTS`, `SLOT_RT_COUNTS`, `is_positions_slot`, `USER_RTAS`).
+  - Wired `shaders/tier10/` copying and staging directly into `apps/larp/build.rs`.
+- **`scripts/launch-gtx1660.ps1`**: Portable launch script configured for 6 GB / DXR Tier 1.0 GPUs (`LARP_RT=off`, `LARP_AMBIENT_AIR=1.2`, `LARP_MIP_BIAS=auto-soft`, `LARP_CARD_COPIES_MB=384`, `LARP_TEX_BLOCK_MB=16`, `--console series-s`, `--card-budget 4300`, `--stream-budget 1600`, `LARP_KEPT_MIPS_MB=64`), designed to pair with **Intel XeSS 3.0 Quality** and **Turing hardware VRS** for crisp anti-aliasing and smoother frametimes.
+
+---
+
+## Quick Start (Windows x64)
+
+1. Download **`vodka-gtx1660-v0.7.0-win64.zip`** and **`SHA256SUMS.txt`** from [Releases](../../releases).
+2. Verify the download integrity in PowerShell:
+   ```powershell
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-win64.zip
+   Get-Content .\SHA256SUMS.txt
+   ```
+3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
+4. Download the required Direct3D 12 Agility SDK and optional runtimes (FSR / SDL3):
+   ```powershell
+   .\scripts\get-runtimes.ps1 -Components D3D12,FSR,XeSS,SDL3
+   ```
+5. Launch the game using the included GTX 1660 script:
+   ```powershell
+   .\launch-gtx1660.ps1 -GameDir "D:\Path\To\Your\Game"
+   ```
+   Optional parameters:
+   - `-Console series-s` (default, recommended for 6 GB VRAM) or `-Console series-x`
+   - `-CardBudget 4300` / `-StreamBudget 1600` / `-Workers 6`
+   - `-SkipToIIS` (passes `-skipToIIS` to the title)
+
+> **Important Note on Official VODKA Launcher Updates:**
+> If you also have the upstream VODKA GUI launcher installed and it prompts you to update to `v0.7.1`, **click "Later"**. Installing an upstream update overwrites `vodka.exe` with an official binary that does not contain this DXR Tier 1.0 / GTX 1660 lighting fix.
+
+---
+
+## Início Rápido (Português BR)
+
+1. Baixe **`vodka-gtx1660-v0.7.0-win64.zip`** e **`SHA256SUMS.txt`** na aba [Releases](../../releases).
+2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
+3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR e SDL3):
+   ```powershell
+   .\scripts\get-runtimes.ps1 -Components D3D12,FSR,XeSS,SDL3
+   ```
+4. Execute o script otimizado para GTX 1660 (6 GB / DXR Tier 1.0):
+   ```powershell
+   .\launch-gtx1660.ps1 -GameDir "C:\Caminho\Para\O\Jogo"
+   ```
+5. Se usar o launcher oficial do VODKA e aparecer pedido de atualização para `v0.7.1`, **clique em "Later"**, pois atualizar sobrescreve o `vodka.exe` corrigido.
+
+---
+
+## Environment Variables (Lighting & Tier 1.0 Tuning)
+
+| Variable | Description |
+| --- | --- |
+| `LARP_RT=off` | Disables hardware ray tracing on DXR Tier 1.0 GPUs. |
+| `LARP_AMBIENT=0` / `1` | Force-disables or enables the `ambient.rs` indirect lighting stand-in. |
+| `LARP_AMBIENT_SHADE=1.2,0.7` | Adjusts direct/ambient shading balance (`SHARE` & contrast). |
+| `LARP_AMBIENT_AIR=1.2` | Caps indoor volumetric fog/air luminance relative to room radiance (`off` disables). |
+| `LARP_CARD_COPIES_MB=384` | Caps title memory copies in VRAM (`64–1024 MiB`, auto `384 MiB` on `< 6 GiB` GPUs). |
+| `LARP_TEX_BLOCK_MB=16` | Sets D3D12MA streamed-texture heap block size (auto `16 MiB` on `< 6 GiB` GPUs). |
+| `LARP_MIP_BIAS=auto-soft` | Applies `log2(render/display)` mip bias during upscaling (XeSS/FSR) for cleaner foliage/hair. |
+| `LARP_SHADER_REPLACE=<dir>` | Overrides the replacement shader directory (must keep `tier10/` inside). |
+| `LARP_KEPT_MIPS_MB=64` | Caps kept mipmap pool for 6 GB VRAM stability. |
+| `LARP_SUBRENDER_WORKERS=6` | Subrender / pipeline worker count. |
+| `LARP_LAZY_PIPELINES=1` | Defers full pipeline replay until needed. |
+
+---
+
+## Build from Source
+
+Prerequisites:
+- Windows 10/11 x64
+- Rust toolchain (pinned in `rust-toolchain.toml`)
+- Visual Studio 2022 / Build Tools with Desktop C++ x64 workload & Windows 10/11 SDK (`dxc.exe`)
+
+From a Developer / `vcvars64.bat` shell in the repository root:
+
+```cmd
+cargo test -p larp-gpu ambient
+cargo test -p larp-gpu shader_replace
+cargo test -p larp-gpu texheap
+cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
+cargo build --release -p larp
+```
+
+The release binary is written to `target\release\vodka.exe`, and replacement shaders (including `tier10\` and `nvidia-od\`) are staged automatically to `target\shader-replace\`. For portable distribution across Intel and AMD CPUs, leave `-C target-cpu` unset.
+
+---
+
+## License and Credits
+
+This project is licensed under **GPL-3.0-or-later** ([LICENSE](LICENSE)). Third-party components retain their original licenses in `crates/larp-gpu/d3d12ma/` and `crates/larp-ultrawide/CREDITS.txt`.
+
+Upstream projects and contributors:
+- **VODKA** by [skuza](https://github.com/skuza-oss/vodka) (v0.7.0 base)
+- **VIctory** by Marvisak and contributors ([Marvisak/VIctory](https://github.com/Marvisak/VIctory))
+- **XCL** by ivall and contributors ([ivall/xcl](https://github.com/ivall/xcl))
+- **larpcity/larp** and contributors ([larpcity/larp](https://github.com/larpcity/larp))
+- **Darner** ([TrustNo1/Darner](https://git.gtahub.st/TrustNo1/Darner)), **VI-Ultrawide** ([outcome/VI-Ultrawide](https://github.com/outcome/VI-Ultrawide)), **OceanDrive**, **GIMZZY**, **DropItLikeItsHot**, **MiniXS**, **Boxon**, **Tequila**, and **vodka-rdna** (see [CHANGELOG.md](CHANGELOG.md) and upstream notices).
