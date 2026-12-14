@@ -1,8 +1,8 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
-  - name: Questions and help
-    url: https://fluxer.gg/KWtkSeP9
-    about: Setup questions and quick help on the VODKA Fluxer server.
-  - name: Experimental Linux setup
-    url: https://github.com/skuza-oss/vodka/blob/main/linux/README.md
-    about: Run the portable build with Proton or Wine and check the required files.
+  - name: Releases and downloads
+    url: https://github.com/Eduardo-p86/vodka-gtx1660/releases
+    about: Download portable x86-64 builds and SHA256SUMS.txt.
+  - name: Documentation and GTX 1660 guide
+    url: https://github.com/Eduardo-p86/vodka-gtx1660/blob/main/README.md
+    about: Setup instructions, environment variables, and build guide.

@@ -9,7 +9,7 @@ Path to the directory containing game_scarlett_master.exe. Falls back to $env:LA
 .PARAMETER Console
 Target console profile: series-s (default) or series-x.
 .PARAMETER CardBudget
-GPU card memory budget in MiB (default: 4000).
+GPU card memory budget in MiB (default: 4300).
 .PARAMETER StreamBudget
 Texture/resource streaming budget in MiB (default: 1600).
 .PARAMETER Workers
@@ -57,15 +57,23 @@ if (Get-Process -Name 'vodka' -ErrorAction SilentlyContinue) {
     throw 'Another vodka.exe process is already running. Close it before launching again.'
 }
 
-$savedCacheDir = $env:LARP_CACHE_DIR
-$savedDataDir  = $env:LARP_DATA_DIR
+$saved = @{}
+foreach ($key in @(
+    'LARP_CACHE_DIR', 'LARP_DATA_DIR', 'LARP_AMBIENT', 'LARP_AMBIENT_SHADE',
+    'LARP_AMBIENT_AIR', 'LARP_AMBIENT_SPECULAR', 'LARP_MIP_BIAS',
+    'LARP_CARD_COPIES_MB', 'LARP_TEX_BLOCK_MB'
+)) {
+    $val = [Environment]::GetEnvironmentVariable($key, 'Process')
+    if (-not [string]::IsNullOrEmpty($val)) { $saved[$key] = $val }
+}
 Get-ChildItem env:LARP_* -ErrorAction SilentlyContinue | ForEach-Object {
     Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue
 }
 
 $env:LARP_GAME_DIR = $GameDir
-if ($savedCacheDir) { $env:LARP_CACHE_DIR = $savedCacheDir }
-if ($savedDataDir)  { $env:LARP_DATA_DIR  = $savedDataDir }
+foreach ($k in $saved.Keys) {
+    [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process')
+}
 
 $shaderReplace = Join-Path $root 'shader-replace'
 if (Test-Path -LiteralPath $shaderReplace -PathType Container) {
@@ -90,18 +98,25 @@ if (Test-Path -LiteralPath $bindings -PathType Leaf) {
     $env:LARP_MNK_BINDINGS = $bindings
 }
 
-# GTX 1660 / DXR Tier 1.0 settings (no hardware ray-query RT cores, zero 6 GB VRAM spill)
-$env:LARP_RT                = 'off'
-$env:LARP_AMBIENT_AIR       = '1.2'
-$env:LARP_SUBRENDER_WORKERS = [string]$Workers
-$env:LARP_LAZY_PIPELINES    = '1'
-$env:LARP_ASYNC_COMPUTE     = '1'
-$env:LARP_KEPT_MIPS_MB      = '64'
-$env:LARP_MIP_BIAS          = 'auto-soft'
-$env:LARP_TEX_BLOCK_MB      = '16'
-$env:LARP_CARD_COPIES_MB    = '256'
-$env:LARP_LOG               = 'info'
-$env:NO_COLOR               = '1'
+# GTX 1660 / DXR Tier 1.0 settings (preserve caller env overrides if explicitly set)
+$defaults = [ordered]@{
+    LARP_RT                = 'off'
+    LARP_AMBIENT_AIR       = '1.2'
+    LARP_SUBRENDER_WORKERS = [string]$Workers
+    LARP_LAZY_PIPELINES    = '1'
+    LARP_ASYNC_COMPUTE     = '1'
+    LARP_KEPT_MIPS_MB      = '64'
+    LARP_MIP_BIAS          = 'auto-soft'
+    LARP_TEX_BLOCK_MB      = '16'
+    LARP_CARD_COPIES_MB    = '256'
+    LARP_LOG               = 'info'
+}
+foreach ($k in $defaults.Keys) {
+    if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($k, 'Process'))) {
+        [Environment]::SetEnvironmentVariable($k, $defaults[$k], 'Process')
+    }
+}
+$env:NO_COLOR = '1'
 
 $runArgs = @(
     'run', $gameExe,

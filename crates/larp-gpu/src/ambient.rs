@@ -15,8 +15,8 @@
 //! 06031237, 4f45ab88, cd9f78ce), which puts a constant there. The estimate
 //! is worked out from the frame instead, so it follows the hour, the room and
 //! its lamps: the light the visible surfaces send out (the title keeps it for
-//! its own screen traces: `CS_CacheScreenSpaceRadiance`, the frame before) is
-//! averaged in 64x36 cells, and every point gets the mean of the cells
+//! (`CS_CacheScreenSpaceRadiance`, the frame before) is
+//! averaged in 32x18 cells, and every point gets the mean of the cells
 //! weighted by the share of its surroundings they cover, as a directional
 //! value (first-order harmonics at 160x90 points, taken between them by
 //! depth). What it assumes: what is not on screen sends out what is (with a
@@ -25,11 +25,16 @@
 //!
 //! Reflections are traced too, at half the picture's size: rays the title's
 //! screen-space march resolves take the light seen on screen; the others
-//! find nothing, and `CS_RayMiss_*` gives each the sky's light (indoors 10 to
-//! 30 times the room's: floors, eyes and glass shine). Right after that
-//! program the same estimate, taken along the reflected direction, is put
-//! in its place ([`Role::Miss`]); the screen-space resolve that comes next
-//! still writes what it found over it.
+//! find nothing, and `CS_RayMiss_<8hex>_*` gives each the sky's light
+//! (indoors 10 to 30 times the room's: floors, eyes and glass shine). Right
+//! after that program the same estimate, taken along the reflected direction
+//! and damped by [`REFLECTED`], is put in its place ([`Role::Miss`]); the
+//! screen-space resolve that comes next still writes what it found over it.
+//!
+//! Volumetric fog (`CS_AccumulateLocalLightInscatteringVolume`,
+//! `CS_RayMiss_Volumetrics`, `CS_VolumetricFog_Temporal`) is handled by
+//! [`Role::Air`], capping blown-out indoor fog luminance relative to room
+//! radiance and softening unoccluded blue sky leak.
 //!
 //! `LARP_AMBIENT`:
 //! - unset: the estimate at [`SHARE`] (the share tested on a GTX 1660 SUPER).
@@ -38,6 +43,8 @@
 //! - `constant:<level>`: the same light everywhere, as beloooo's fork has it.
 //!
 //! `LARP_AMBIENT_SHADE=<strength>,<radius in metres>` sets the creases.
+//! `LARP_AMBIENT_AIR=<cap|off>` caps indoor volumetric fog (default [`AIR_CAP`]).
+//! `LARP_AMBIENT_SPECULAR=<share>` sets the reflection stand-in scale (default [`REFLECTED`]).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -114,15 +121,15 @@ pub(crate) const MISS_ALPHA: u32 = 1;
 /// indoor eyes, wooden floors, and window glass do not glow white-blue).
 const REFLECTED: f32 = 0.45;
 
+fn parse_reflected(set: Option<&str>) -> f32 {
+    set.and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(REFLECTED)
+}
+
 fn reflected_level() -> f32 {
     static SPECULAR: OnceLock<f32> = OnceLock::new();
-    *SPECULAR.get_or_init(|| {
-        std::env::var("LARP_AMBIENT_SPECULAR")
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .unwrap_or(REFLECTED)
-    })
+    *SPECULAR.get_or_init(|| parse_reflected(std::env::var("LARP_AMBIENT_SPECULAR").ok().as_deref()))
 }
 
 /// The share of the estimate with `LARP_AMBIENT` unset: Victory's GTX 1660
@@ -864,6 +871,16 @@ mod tests {
         assert_eq!(parse_air(Some(" 1.5 ")), Some(1.5));
         assert_eq!(parse_air(Some("-1")), None);
         assert_eq!(parse_air(Some("nan")), None);
+    }
+
+    #[test]
+    fn specular_settings() {
+        assert_eq!(parse_reflected(None), REFLECTED);
+        assert_eq!(parse_reflected(Some("")), REFLECTED);
+        assert_eq!(parse_reflected(Some(" 0.3 ")), 0.3);
+        assert_eq!(parse_reflected(Some("0")), 0.0);
+        assert_eq!(parse_reflected(Some("-1")), REFLECTED);
+        assert_eq!(parse_reflected(Some("nan")), REFLECTED);
     }
 
     #[test]

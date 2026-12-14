@@ -14,7 +14,7 @@ body:
     attributes:
       label: VODKA version
       description: Include the release tag or build ID. On Windows, check the bottom of the launcher sidebar.
-      placeholder: v0.6.3
+      placeholder: v0.7.0-gtx1660
     validations:
       required: true
 
@@ -22,7 +22,7 @@ body:
     id: gpu
     attributes:
       label: Graphics card and VRAM
-      placeholder: RTX 3070 8 GB
+      placeholder: GTX 1660 6 GB
     validations:
       required: true
 
@@ -65,7 +65,7 @@ body:
     id: settings
     attributes:
       label: Resolution, upscaler and frame generation
-      placeholder: 1920x1080, DLSS Quality, Frame Gen off
+      placeholder: 1920x1080, XeSS Quality, Frame Gen 2x
     validations:
       required: true
 

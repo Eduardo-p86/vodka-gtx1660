@@ -19,7 +19,7 @@ Key modifications in this repository:
 - **`crates/larp-gpu/src/ambient.rs`**, **`draw.rs`**, **`pipeline.rs`**, **`pipeline/make.rs`**:
   - Stabilized indoor indirect lighting and damped specular reflections (`REFLECTED = 0.45`, configurable via `LARP_AMBIENT_SPECULAR`), added temporal cell smoothing, 4-tap min-depth `place()` with sky weight cap, window/glass replacement in `reflect_light`, lower `3.5` HDR knee, and `2.5` probe ceiling to eliminate glowing eyes, blown-out wood floors, window glare, and brightness flashing.
   - Added **`Role::Air`** (`CS_AccumulateLocalLightInscatteringVolume` / `CS_RayMiss_Volumetrics` / `CS_VolumetricFog_Temporal`) to cap blown-out blue indoor fog/volumetrics against room radiance (`LARP_AMBIENT_AIR`, default `1.2`).
-  - Optimized GPU pass occupancy (`32x18` cell grid, parallel `groupshared` tree reduction in `mean`, `8x8` Turing-warp `groupshared`-tiled `gather`, sky early-out in `raise`, `rsqrt`, and targeted per-resource `D3D12_RESOURCE_UAV_BARRIER`s).
+  - Optimized GPU pass occupancy (`32x18` cell grid, parallel `groupshared` tree reduction in `mean`, `8x8` Turing-warp `groupshared`-tiled `gather`, skipping neighbor depth/SSAO work when `c.z >= 400.0` so probe cleanup still runs behind transparent windows, `rsqrt`, and targeted per-resource `D3D12_RESOURCE_UAV_BARRIER`s).
 - **`crates/larp-gpu/src/shadow.rs` & `texheap.rs`** (6 GB VRAM Spill & Stutter Fix):
   - Capped `title memory copies` on `< 6 GiB` VRAM budgets to `256 MiB` (`LARP_CARD_COPIES_MB`) so copies do not push streamed textures into shared system RAM over PCIe.
   - Reduced D3D12MA texture pool blocks to `16 MiB` on `< 6 GiB` VRAM budgets (`LARP_TEX_BLOCK_MB`) to cut `heaps' free space` slack.
@@ -27,7 +27,7 @@ Key modifications in this repository:
   - Bundled 64 pre-compiled DXR Tier 1.0 replacement shaders (`shaders/tier10/*.dxil`).
   - Updated `shader_replace.rs` to select `tier10/` variants when `!host_queries` and strip unsupported RTAS / structure-walk root signature bindings (`is_rtas_slot`, `SLOT_MEMORY`, `SLOT_FAULTS`, `SLOT_RT_COUNTS`, `is_positions_slot`, `USER_RTAS`).
   - Wired `shaders/tier10/` copying and staging directly into `apps/larp/build.rs`.
-- **`scripts/launch-gtx1660.ps1`**: Portable launch script configured for 6 GB / DXR Tier 1.0 GPUs (`LARP_RT=off`, `LARP_AMBIENT_AIR=1.2`, `LARP_MIP_BIAS=auto-soft`, `LARP_CARD_COPIES_MB=256`, `LARP_TEX_BLOCK_MB=16`, `--console series-s`, `--card-budget 4300`, `--stream-budget 1600`, `LARP_KEPT_MIPS_MB=64`), designed to pair with **Intel XeSS 3.0 Quality** and **Turing hardware VRS** for crisp anti-aliasing and smoother frametimes.
+- **`scripts/launch-gtx1660.ps1`, `scripts/settings-gtx1660.ini` & `scripts/package-gtx1660.ps1`**: Portable launch script configured for 6 GB / DXR Tier 1.0 GPUs (`LARP_RT=off`, `LARP_AMBIENT_AIR=1.2`, `LARP_MIP_BIAS=auto-soft`, `LARP_CARD_COPIES_MB=256`, `LARP_TEX_BLOCK_MB=16`, `--console series-s`, `--card-budget 4300`, `--stream-budget 1600`, `LARP_KEPT_MIPS_MB=64`, while preserving explicit caller env overrides), plus a ready-to-use `settings-gtx1660.ini` preset (**Intel XeSS 3.0 Quality** + **Turing hardware VRS**) and reproducible ZIP packager.
 
 ---
 
@@ -40,11 +40,12 @@ Key modifications in this repository:
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
-4. Download the required Direct3D 12 Agility SDK and optional runtimes (FSR / SDL3):
+4. Download the required Direct3D 12 Agility SDK and optional runtimes (FSR, Intel XeSS, SDL3):
    ```powershell
    .\scripts\get-runtimes.ps1 -Components D3D12,FSR,XeSS,SDL3
    ```
-5. Launch the game using the included GTX 1660 script:
+5. *(Optional, recommended for AA & FPS)* Copy `settings-gtx1660.ini` over `settings.ini` inside your VODKA data title folder (e.g., `%APPDATA%\app.skuza.vodka\data\7952987A\settings.ini` or `%LOCALAPPDATA%\larp\data\7952987A\settings.ini`). It enables **Intel XeSS Quality**, **Turing VRS**, and trims wasted RTX/tessellation overhead.
+6. Launch the game using the included GTX 1660 script:
    ```powershell
    .\launch-gtx1660.ps1 -GameDir "D:\Path\To\Your\Game"
    ```
@@ -62,15 +63,16 @@ Key modifications in this repository:
 
 1. Baixe **`vodka-gtx1660-v0.7.0-win64.zip`** e **`SHA256SUMS.txt`** na aba [Releases](../../releases).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
-3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR e SDL3):
+3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
    .\scripts\get-runtimes.ps1 -Components D3D12,FSR,XeSS,SDL3
    ```
-4. Execute o script otimizado para GTX 1660 (6 GB / DXR Tier 1.0):
+4. *(Opcional, recomendado para AA e FPS)* Copie o arquivo `settings-gtx1660.ini` como `settings.ini` dentro da pasta `data\7952987A\` do VODKA (ex.: `%APPDATA%\app.skuza.vodka\data\7952987A\settings.ini` ou `%LOCALAPPDATA%\larp\data\7952987A\settings.ini`). Ele ativa **Intel XeSS Quality**, **VRS Turing** e reduz efeitos pesados sem perda visual.
+5. Execute o script otimizado para GTX 1660 (6 GB / DXR Tier 1.0):
    ```powershell
    .\launch-gtx1660.ps1 -GameDir "C:\Caminho\Para\O\Jogo"
    ```
-5. Se usar o launcher oficial do VODKA e aparecer pedido de atualização para `v0.7.1`, **clique em "Later"**, pois atualizar sobrescreve o `vodka.exe` corrigido.
+6. Se usar o launcher oficial do VODKA e aparecer pedido de atualização para `v0.7.1`, **clique em "Later"**, pois atualizar sobrescreve o `vodka.exe` corrigido.
 
 ---
 
@@ -79,7 +81,7 @@ Key modifications in this repository:
 | Variable | Description |
 | --- | --- |
 | `LARP_RT=off` | Disables hardware ray tracing on DXR Tier 1.0 GPUs. |
-| `LARP_AMBIENT=0` / `1` | Force-disables or enables the `ambient.rs` indirect lighting stand-in. |
+| `LARP_AMBIENT=1.35` | Controls the indirect lighting stand-in: unset uses `1.35`, `0`/`off` disables, a positive float scales it, or `constant:<level>` uses flat ambient lighting. |
 | `LARP_AMBIENT_SHADE=1.2,0.7` | Adjusts direct/ambient shading balance (`SHARE` & contrast). |
 | `LARP_AMBIENT_AIR=1.2` | Caps indoor volumetric fog/air luminance relative to room radiance (`off` disables). |
 | `LARP_AMBIENT_SPECULAR=0.45` | Scales stand-in reflection intensity (lower avoids glowing indoor eyes/floors/glass). |
@@ -111,6 +113,12 @@ cargo build --release -p larp
 ```
 
 The release binary is written to `target\release\vodka.exe`, and replacement shaders (including `tier10\` and `nvidia-od\`) are staged automatically to `target\shader-replace\`. For portable distribution across Intel and AMD CPUs, leave `-C target-cpu` unset.
+
+To package the portable Release ZIP and generate `SHA256SUMS.txt` under `dist\`:
+
+```powershell
+.\scripts\package-gtx1660.ps1
+```
 
 ---
 
