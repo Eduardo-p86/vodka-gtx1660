@@ -99,7 +99,7 @@ $env:LARP_ASYNC_COMPUTE     = '1'
 $env:LARP_KEPT_MIPS_MB      = '64'
 $env:LARP_MIP_BIAS          = 'auto-soft'
 $env:LARP_TEX_BLOCK_MB      = '16'
-$env:LARP_CARD_COPIES_MB    = '384'
+$env:LARP_CARD_COPIES_MB    = '256'
 $env:LARP_LOG               = 'info'
 $env:NO_COLOR               = '1'
 
@@ -117,7 +117,7 @@ if ($SkipToIIS) {
 Write-Host '=== VODKA GTX 1660 (DXR Tier 1.0) ===' -ForegroundColor Cyan
 Write-Host "  Game   : $gameExe"
 Write-Host "  Profile: $Console | CardBudget: ${CardBudget} MiB | StreamBudget: ${StreamBudget} MiB"
-Write-Host "  Flags  : LARP_RT=off, card_copies=384MB, tex_block=16MB, mip_bias=auto-soft, workers=$Workers"
+Write-Host "  Flags  : LARP_RT=off, card_copies=256MB, tex_block=16MB, mip_bias=auto-soft, workers=$Workers"
 Write-Host ''
 
 Push-Location $root

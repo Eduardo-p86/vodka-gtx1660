@@ -110,9 +110,20 @@ pub(crate) const MISS_DEPTH: (u8, u32) = (0, 1000);
 /// Water's are left as they are (the depth there is of what lies under it).
 pub(crate) const MISS_OPAQUE: u32 = 0;
 pub(crate) const MISS_ALPHA: u32 = 1;
-/// The share of the estimate reflections take (Victory's
-/// `VICTORY_AMBIENT_SPECULAR=1`, none of the title's sky kept).
-const REFLECTED: f32 = 1.0;
+/// The share of the estimate reflections take by default (damped from 1.0 so
+/// indoor eyes, wooden floors, and window glass do not glow white-blue).
+const REFLECTED: f32 = 0.45;
+
+fn reflected_level() -> f32 {
+    static SPECULAR: OnceLock<f32> = OnceLock::new();
+    *SPECULAR.get_or_init(|| {
+        std::env::var("LARP_AMBIENT_SPECULAR")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(REFLECTED)
+    })
+}
 
 /// The share of the estimate with `LARP_AMBIENT` unset: Victory's GTX 1660
 /// preset (4 and 2.5 too bright).
@@ -236,11 +247,13 @@ void keep(uint3 at : SV_DispatchThreadID) {
         uint2 p = uint2((float2(at.xy) + (float2(x, y) + 0.5) / 5.0) * float2(w, h) / float2(CX, CY));
         float3 c = max(radiance[p], 0.0);
         c = any(isnan(c)) || any(isinf(c)) ? 0.0 : c;
-        // Lamps and glints count, but not for everything.
-        c /= max(1.0, dot(c, LUMA) / 20.0);
+        // Lamps and glints count, but clamp bright sky/window spikes harder so indoor probes do not flash.
+        c /= max(1.0, dot(c, LUMA) / 3.5);
         sum += c;
     }
-    cells[at.y * CX + at.x] = float4(sum / 25.0, 1.0);
+    float3 now = sum / 25.0;
+    float4 prev = cells[at.y * CX + at.x];
+    cells[at.y * CX + at.x] = float4(prev.a > 0.0 ? lerp(prev.rgb, now, 0.25) : now, 1.0);
 }
 groupshared float3 s_sum[64];
 [RootSignature(RS)]
@@ -269,8 +282,22 @@ void mean(uint gi : SV_GroupIndex) {
 void place(uint3 at : SV_DispatchThreadID) {
     if (at.x >= CX || at.y >= CY) return;
     float2 size = float2(width, height);
-    float3 p = seen(int2((float2(at.xy) + 0.5) * size / float2(CX, CY)), size);
-    cells[CELLS + 1 + at.y * CX + at.x] = float4(p, p.z * p.z);
+    float2 offs[4] = { float2(0.25, 0.25), float2(0.75, 0.25), float2(0.25, 0.75), float2(0.75, 0.75) };
+    float3 p = seen(int2((float2(at.xy) + offs[0]) * size / float2(CX, CY)), size);
+    [unroll]
+    for (int i = 1; i < 4; i++) {
+        float3 q = seen(int2((float2(at.xy) + offs[i]) * size / float2(CX, CY)), size);
+        if (q.z < p.z) p = q;
+    }
+    float w;
+    if (p.z > 40.0) {
+        p = normalize(p) * 40.0;
+        w = 256.0;
+    } else {
+        float ze = min(p.z, 25.0);
+        w = ze * ze;
+    }
+    cells[CELLS + 1 + at.y * CX + at.x] = float4(p, w);
 }
 #endif
 
@@ -334,8 +361,13 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
     float2 size = float2(width, height);
     int2 p = int2((float2(at.xy) + 0.5) * size / float2(w, h));
     float3 c = seen(p, size);
-    // Nothing is reflected by the sky.
-    if (c.z >= 999.0) return;
+    // Transparent windows (MISS_ALPHA) over distant sky still need replacement
+    // so CS_RayMiss sky-blue output does not glow on glass panes.
+    if (c.z >= 999.0) {
+        float3 glass = max(cells[CELLS].rgb * level * 0.5, 0.0);
+        reflected[at.xy] = any(isnan(glass)) || any(isinf(glass)) ? 0.0 : glass;
+        return;
+    }
     float3 l = seen(p + int2(-1, 0), size), r = seen(p + int2(1, 0), size);
     float3 u = seen(p + int2(0, -1), size), d = seen(p + int2(0, 1), size);
     float3 dx = abs(l.z - c.z) < abs(r.z - c.z) ? c - l : r - c;
@@ -361,11 +393,15 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
         sum += wgt;
     }
     float3 all = float3(sr.w, sg.w, sb.w) / sum;
-    // Radiance from the first moments: three times the direction's share
-    // for an even spread of directions, a little less for a smooth image.
-    float3 found = all + 2.0 * float3(dot(sr.xyz, ray), dot(sg.xyz, ray), dot(sb.xyz, ray)) / sum;
-    found = clamp(found, 0.1 * all, 3.0 * all);
-    found = lerp(found, cells[CELLS].rgb, 0.2) * level;
+    // Cap reflection boost relative to average room light so eyes, wet/wood floors,
+    // and interior glass do not blow out into glowing patches.
+    float3 found = all + 1.25 * float3(dot(sr.xyz, ray), dot(sg.xyz, ray), dot(sb.xyz, ray)) / sum;
+    found = clamp(found, 0.15 * all, 1.5 * all);
+    found = lerp(found, cells[CELLS].rgb, 0.45) * level;
+    float room_luma = max(dot(cells[CELLS].rgb, LUMA), 0.02);
+    float max_refl = room_luma * 1.5;
+    float fl = dot(found, LUMA);
+    if (fl > max_refl) found *= max_refl / max(fl, 1e-6);
     reflected[at.xy] = any(isnan(found)) || any(isinf(found)) ? 0.0 : max(found, 0.0);
 }
 #endif
@@ -391,29 +427,30 @@ void raise(uint3 at : SV_DispatchThreadID) {
     if (at.x >= width || at.y >= height) return;
     int2 p = int2(at.xy);
     float3 c = seen(p, size);
-    if (c.z >= 999.0) return;
-    float3 l = seen(p + int2(-1, 0), size), r = seen(p + int2(1, 0), size);
-    float3 u = seen(p + int2(0, -1), size), d = seen(p + int2(0, 1), size);
-    float3 dx = abs(l.z - c.z) < abs(r.z - c.z) ? c - l : r - c;
-    float3 dy = abs(u.z - c.z) < abs(d.z - c.z) ? c - u : d - c;
-    float3 n = normalize(cross(dy, dx) + float3(0, 0, -1e-9));
-    if (dot(n, c) > 0.0) n = -n;
-    // How open it is (as in beloooo's cd9f78ce).
+    float3 n = float3(0, 0, -1);
     float open = 1.0;
     float px = min(radius * size.y / (2.0 * tan_y * c.z), 128.0);
     float noise = frac(52.9829189 * frac(dot(float2(p), float2(0.06711056, 0.00583715))));
-    if (strength > 0.0 && px >= 1.5 && c.z < 400.0) {
-        float sum = 0.0;
-        const int N = 8;
-        for (int i = 0; i < N; i++) {
-            float a = i * 2.399963 + noise * 6.2831853;
-            float2 o = float2(cos(a), sin(a)) * (sqrt((i + 0.5) / N) * px);
-            float3 v = seen(p + int2(round(o)), size) - c;
-            float vv = dot(v, v);
-            float over = dot(v, n) - 0.004 * c.z - 0.005;
-            sum += max(over, 0.0) * rsqrt(vv + 1e-6) * saturate(1.0 - vv / (radius * radius));
+    if (c.z < 400.0) {
+        float3 l = seen(p + int2(-1, 0), size), r = seen(p + int2(1, 0), size);
+        float3 u = seen(p + int2(0, -1), size), d = seen(p + int2(0, 1), size);
+        float3 dx = abs(l.z - c.z) < abs(r.z - c.z) ? c - l : r - c;
+        float3 dy = abs(u.z - c.z) < abs(d.z - c.z) ? c - u : d - c;
+        n = normalize(cross(dy, dx) + float3(0, 0, -1e-9));
+        if (dot(n, c) > 0.0) n = -n;
+        if (strength > 0.0 && px >= 1.5) {
+            float sum = 0.0;
+            const int N = 8;
+            for (int i = 0; i < N; i++) {
+                float a = i * 2.399963 + noise * 6.2831853;
+                float2 o = float2(cos(a), sin(a)) * (sqrt((i + 0.5) / N) * px);
+                float3 v = seen(p + int2(round(o)), size) - c;
+                float vv = dot(v, v);
+                float over = dot(v, n) - 0.004 * c.z - 0.005;
+                sum += max(over, 0.0) * rsqrt(vv + 1e-6) * saturate(1.0 - vv / (radius * radius));
+            }
+            open = saturate(1.0 - strength * 2.0 * sum / N);
         }
-        open = saturate(1.0 - strength * 2.0 * sum / N);
     }
     float3 found;
     if (constant > 0.0) {
@@ -646,7 +683,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
             Some(cap) => (cap, 0.0f32),
             None => return false,
         },
-        (Set::Estimate(_), Role::Miss) => (REFLECTED, 0.0f32),
+        (Set::Estimate(_), Role::Miss) => (reflected_level(), 0.0f32),
         (Set::Estimate(level), _) => (level, 0.0f32),
         (Set::Constant(level), _) => (0.0, level),
     };
@@ -727,7 +764,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     words[6] = size[0];
     words[7] = size[1];
     words[8] = 0.04f32.to_bits();
-    words[9] = 4.0f32.to_bits();
+    words[9] = 2.5f32.to_bits();
     list.keep(&pass.views);
     list.keep(&pass.cells);
     list.keep(&pass.points);

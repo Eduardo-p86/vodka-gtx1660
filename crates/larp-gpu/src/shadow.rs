@@ -275,7 +275,7 @@ const CARD_LEAST: u64 = 1 << 20;
 const CARD_MOST: u64 = 1024 << 20;
 /// Cap on <=6 GB cards (budget < 6 GiB) so title copies do not push streamed
 /// textures and render targets into PCIe shared system memory.
-const CARD_MOST_SMALL: u64 = 384 << 20;
+const CARD_MOST_SMALL: u64 = 256 << 20;
 
 fn card_most_for(override_mb: Option<&str>, figures: Option<crate::cardmem::Figures>) -> u64 {
     if let Some(raw) = override_mb
