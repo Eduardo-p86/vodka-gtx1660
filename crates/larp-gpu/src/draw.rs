@@ -5205,8 +5205,9 @@ impl State {
             let host = crate::resource::host_resource(resource as This)?.clone();
             // SAFETY: a live resource.
             let desc = unsafe { host.GetDesc() };
-            let fits_dim = if role == Role::Air {
-                desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D && desc.DepthOrArraySize > 1
+            let fits_dim = if matches!(role, Role::Air | Role::AirProbe) {
+                (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D && desc.DepthOrArraySize > 1)
+                    || (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.DepthOrArraySize == 1)
             } else {
                 desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.DepthOrArraySize == 1
             };
@@ -5223,7 +5224,34 @@ impl State {
                     t.used.iter().filter(used).filter_map(|u| entry((u.slot, u.table_offset_dwords))).find(|(_, d)| fits(d))
                 })
         };
-        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
+        if matches!(role, Role::Air | Role::AirProbe) {
+            use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
+            use windows::core::Interface;
+            let mut seen_ptrs = Vec::<usize>::new();
+            let mut found_uav = false;
+            let mut any = false;
+            for u in t.used.iter().filter(|u| u.kind == ResourceType::Uav && u.root == RootType::Table) {
+                let Some((image, d)) = entry((u.slot, u.table_offset_dwords)) else {
+                    continue;
+                };
+                if !matches!(d.Format, DXGI_FORMAT_R16G16B16A16_FLOAT) && d.Format != RADIANCE_FORMAT {
+                    continue;
+                }
+                let raw = image.as_raw() as usize;
+                if seen_ptrs.contains(&raw) {
+                    continue;
+                }
+                seen_ptrs.push(raw);
+                found_uav = true;
+                if crate::ambient::after(list, role, &image, None) {
+                    any = true;
+                }
+            }
+            if !found_uav {
+                once!(?role, program = %p.name, "no stand-in for the volumetric air: no 2D/3D float UAV in the program's tables");
+            }
+            return any;
+        }
         let (image, of) = match role {
             Role::Resolve => {
                 let Some(found) = find(ResourceType::Uav, LIGHT, &|d| d.Format == LIGHT_FORMAT) else {
@@ -5246,18 +5274,10 @@ impl State {
                 };
                 found
             }
-            Role::Air => {
-                let Some(found) = find(ResourceType::Uav, (u8::MAX, u32::MAX), &|d| {
-                    matches!(d.Format, DXGI_FORMAT_R16G16B16A16_FLOAT) || d.Format == RADIANCE_FORMAT
-                }) else {
-                    once!(?role, program = %p.name, "no stand-in for the volumetric air: no 3D float UAV in the program's tables");
-                    return false;
-                };
-                found
-            }
+            Role::Air | Role::AirProbe => unreachable!("handled above"),
         };
         let depth = match role {
-            Role::Radiance | Role::Air => None,
+            Role::Radiance | Role::Air | Role::AirProbe => None,
             Role::Resolve => {
                 let fits = |d: &D3D12_RESOURCE_DESC| {
                     crate::ambient::depth_read(d.Format).is_some() && (d.Width, d.Height) == (of.Width, of.Height)
@@ -8381,9 +8401,9 @@ impl State {
             inc_drawn();
         }
         // The stand-in for reflections and volumetric air after indirect ray-miss programs
-        // (`crate::ambient`, `Role::Miss | Role::Air`).
+        // (`crate::ambient`, `Role::Miss | Role::Air | Role::AirProbe`).
         if kind == DISPATCH
-            && let Some(role @ (crate::ambient::Role::Miss | crate::ambient::Role::Air)) =
+            && let Some(role @ (crate::ambient::Role::Miss | crate::ambient::Role::Air | crate::ambient::Role::AirProbe)) =
                 p.stages.first().and_then(|s| s.shader.ambient)
             && crate::ambient::on()
             && self.ambient(list, p, role)

@@ -18,7 +18,7 @@ Key modifications in this repository:
 - **`crates/larp-gpu/src/rt.rs`**: Added `host_queries()`, returning `false` on GPUs below DXR Tier 1.1.
 - **`crates/larp-gpu/src/ambient.rs`**, **`draw.rs`**, **`pipeline.rs`**, **`pipeline/make.rs`**:
   - Stabilized indoor indirect lighting and damped specular reflections (`REFLECTED = 0.45`, configurable via `LARP_AMBIENT_SPECULAR`), added temporal cell smoothing, 4-tap min-depth `place()` with sky weight cap, window/glass replacement in `reflect_light`, lower `3.5` HDR knee, and `2.5` probe ceiling to eliminate glowing eyes, blown-out wood floors, window glare, and brightness flashing.
-  - Added **`Role::Air`** (`CS_AccumulateLocalLightInscatteringVolume` / `CS_RayMiss_Volumetrics` / `CS_VolumetricFog_Temporal`) to cap blown-out blue indoor fog/volumetrics against room radiance (`LARP_AMBIENT_AIR`, default `1.2`).
+  - Added **`Role::Air`** and **`Role::AirProbe`** (`CS_SpatialFilterAlpha`, `CS_GatherAndShadeAlpha_Fallback`, `CS_AccumulateLocalLightInscatteringVolume`, `CS_ProcessScatteringVolume`, `CS_RayMiss_Volumetrics`, `CS_ResolveVolumetrics`, `CS_TransmissionVolumetricsTemporal`) with depth-based enclosure estimation to soft-compress indoor volumetric fog and bar/club smoke relative to room radiance (`LARP_AMBIENT_AIR`, default `1.0`).
   - Optimized GPU pass occupancy (`32x18` cell grid, parallel `groupshared` tree reduction in `mean`, `8x8` Turing-warp `groupshared`-tiled `gather`, skipping neighbor depth/SSAO work when `c.z >= 400.0` so probe cleanup still runs behind transparent windows, `rsqrt`, and targeted per-resource `D3D12_RESOURCE_UAV_BARRIER`s).
 - **`crates/larp-gpu/src/shadow.rs` & `texheap.rs`** (6 GB VRAM Spill & Stutter Fix):
   - Capped `title memory copies` on `< 6 GiB` VRAM budgets to `256 MiB` (`LARP_CARD_COPIES_MB`) so copies do not push streamed textures into shared system RAM over PCIe.
@@ -27,7 +27,7 @@ Key modifications in this repository:
   - Bundled 64 pre-compiled DXR Tier 1.0 replacement shaders (`shaders/tier10/*.dxil`).
   - Updated `shader_replace.rs` to select `tier10/` variants when `!host_queries` and strip unsupported RTAS / structure-walk root signature bindings (`is_rtas_slot`, `SLOT_MEMORY`, `SLOT_FAULTS`, `SLOT_RT_COUNTS`, `is_positions_slot`, `USER_RTAS`).
   - Wired `shaders/tier10/` copying and staging directly into `apps/larp/build.rs`.
-- **`scripts/launch-gtx1660.ps1`, `scripts/settings-gtx1660.ini` & `scripts/package-gtx1660.ps1`**: Portable launch script configured for 6 GB / DXR Tier 1.0 GPUs (`LARP_RT=off`, `LARP_AMBIENT_AIR=1.2`, `LARP_MIP_BIAS=auto-soft`, `LARP_CARD_COPIES_MB=256`, `LARP_TEX_BLOCK_MB=16`, `--console series-s`, `--card-budget 4300`, `--stream-budget 1600`, `LARP_KEPT_MIPS_MB=64`, while preserving explicit caller env overrides), plus a ready-to-use `settings-gtx1660.ini` preset (**Intel XeSS 3.0 Quality** + **Turing hardware VRS**) and reproducible ZIP packager.
+- **`scripts/launch-gtx1660.ps1`, `scripts/settings-gtx1660.ini` & `scripts/package-gtx1660.ps1`**: Portable launch script configured for 6 GB / DXR Tier 1.0 GPUs (`LARP_RT=off`, `LARP_AMBIENT_AIR=1.0`, `LARP_MIP_BIAS=auto-soft`, `LARP_CARD_COPIES_MB=256`, `LARP_TEX_BLOCK_MB=16`, `--console series-s`, `--card-budget 4300`, `--stream-budget 1600`, `LARP_KEPT_MIPS_MB=64`, while preserving explicit caller env overrides), plus a ready-to-use `settings-gtx1660.ini` preset (**Intel XeSS 3.0 Quality** + **Turing hardware VRS**) and reproducible ZIP packager.
 
 ---
 
@@ -83,7 +83,7 @@ Key modifications in this repository:
 | `LARP_RT=off` | Disables hardware ray tracing on DXR Tier 1.0 GPUs. |
 | `LARP_AMBIENT=1.35` | Controls the indirect lighting stand-in: unset uses `1.35`, `0`/`off` disables, a positive float scales it, or `constant:<level>` uses flat ambient lighting. |
 | `LARP_AMBIENT_SHADE=1.2,0.7` | Adjusts direct/ambient shading balance (`SHARE` & contrast). |
-| `LARP_AMBIENT_AIR=1.2` | Caps indoor volumetric fog/air luminance relative to room radiance (`off` disables). |
+| `LARP_AMBIENT_AIR=1.0` | Scales indoor volumetric fog/bar smoke enclosure caps relative to room radiance (`off` disables). |
 | `LARP_AMBIENT_SPECULAR=0.45` | Scales stand-in reflection intensity (lower avoids glowing indoor eyes/floors/glass). |
 | `LARP_CARD_COPIES_MB=256` | Caps title memory copies in VRAM (`64–1024 MiB`, auto `256 MiB` on `< 6 GiB` GPUs). |
 | `LARP_TEX_BLOCK_MB=16` | Sets D3D12MA streamed-texture heap block size (auto `16 MiB` on `< 6 GiB` GPUs). |

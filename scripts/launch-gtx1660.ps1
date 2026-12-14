@@ -101,7 +101,7 @@ if (Test-Path -LiteralPath $bindings -PathType Leaf) {
 # GTX 1660 / DXR Tier 1.0 settings (preserve caller env overrides if explicitly set)
 $defaults = [ordered]@{
     LARP_RT                = 'off'
-    LARP_AMBIENT_AIR       = '1.2'
+    LARP_AMBIENT_AIR       = '1.0'
     LARP_SUBRENDER_WORKERS = [string]$Workers
     LARP_LAZY_PIPELINES    = '1'
     LARP_ASYNC_COMPUTE     = '1'

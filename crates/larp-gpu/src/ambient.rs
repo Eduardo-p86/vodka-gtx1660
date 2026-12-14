@@ -31,10 +31,12 @@
 //! and damped by [`REFLECTED`], is put in its place ([`Role::Miss`]); the
 //! screen-space resolve that comes next still writes what it found over it.
 //!
-//! Volumetric fog (`CS_AccumulateLocalLightInscatteringVolume`,
-//! `CS_RayMiss_Volumetrics`, `CS_VolumetricFog_Temporal`) is handled by
-//! [`Role::Air`], capping blown-out indoor fog luminance relative to room
-//! radiance and softening unoccluded blue sky leak.
+//! Volumetric fog and bar/club smoke (`CS_SpatialFilterAlpha`,
+//! `CS_GatherAndShadeAlpha_Fallback`, `CS_AccumulateLocalLightInscatteringVolume`,
+//! `CS_ProcessScatteringVolume`, `CS_RayMiss_Volumetrics`,
+//! `CS_ResolveVolumetrics`, `CS_TransmissionVolumetricsTemporal`) is handled by
+//! [`Role::Air`] and [`Role::AirProbe`], estimating scene enclosure from the
+//! depth buffer and soft-compressing indoor haze relative to room radiance.
 //!
 //! `LARP_AMBIENT`:
 //! - unset: the estimate at [`SHARE`] (the share tested on a GTX 1660 SUPER).
@@ -43,7 +45,7 @@
 //! - `constant:<level>`: the same light everywhere, as beloooo's fork has it.
 //!
 //! `LARP_AMBIENT_SHADE=<strength>,<radius in metres>` sets the creases.
-//! `LARP_AMBIENT_AIR=<cap|off>` caps indoor volumetric fog (default [`AIR_CAP`]).
+//! `LARP_AMBIENT_AIR=<scale|off>` scales indoor volumetric fog caps (default [`AIR_CAP`]).
 //! `LARP_AMBIENT_SPECULAR=<share>` sets the reflection stand-in scale (default [`REFLECTED`]).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -66,9 +68,13 @@ pub(crate) enum Role {
     /// (`CS_RayMiss`, not `CS_RayMiss_Volumetrics` nor the screen probes').
     Miss,
     /// Volumetric fog / air light accumulation (`CS_AccumulateLocalLightInscatteringVolume`,
-    /// `CS_RayMiss_Volumetrics`, `CS_VolumetricFog_Temporal`): capped indoors so
-    /// unoccluded sky light does not turn rooms into blue haze.
+    /// `CS_ProcessScatteringVolume`, `CS_RayMiss_Volumetrics`, `CS_ResolveVolumetrics`,
+    /// `CS_TransmissionVolumetricsTemporal`): soft-compressed indoors so unoccluded sky
+    /// light and local-volume scatter do not turn bars and rooms into bright haze.
     Air,
+    /// Upstream 3D volumetric GI probe grid (`CS_SpatialFilterAlpha`,
+    /// `CS_GatherAndShadeAlpha_Fallback`): tempered indoors when BVH roof hits miss.
+    AirProbe,
 }
 
 /// The program's part in this, by its name in the container.
@@ -80,9 +86,13 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::Radiance)
     } else if is_miss(container) {
         Some(Role::Miss)
+    } else if has(b"CS_SpatialFilterAlpha") || has(b"CS_GatherAndShadeAlpha_Fallback") {
+        Some(Role::AirProbe)
     } else if has(b"CS_AccumulateLocalLightInscatteringVolume")
+        || has(b"CS_ProcessScatteringVolume")
         || has(b"CS_RayMiss_Volumetrics")
-        || has(b"CS_VolumetricFog_Temporal")
+        || has(b"CS_ResolveVolumetrics")
+        || (has(b"CS_TransmissionVolumetricsTemporal") && !has(b"Submerged"))
     {
         Some(Role::Air)
     } else {
@@ -135,8 +145,8 @@ fn reflected_level() -> f32 {
 /// The share of the estimate with `LARP_AMBIENT` unset: Victory's GTX 1660
 /// preset (4 and 2.5 too bright).
 const SHARE: f32 = 1.35;
-/// Default indoor volumetric fog luminance cap relative to room radiance (`LARP_AMBIENT_AIR`).
-const AIR_CAP: f32 = 1.2;
+/// Default indoor volumetric fog preset scale (`LARP_AMBIENT_AIR`).
+const AIR_CAP: f32 = 1.0;
 
 fn parse_air(set: Option<&str>) -> Option<f32> {
     let Some(set) = set else {
@@ -291,11 +301,15 @@ void place(uint3 at : SV_DispatchThreadID) {
     float2 size = float2(width, height);
     float2 offs[4] = { float2(0.25, 0.25), float2(0.75, 0.25), float2(0.25, 0.75), float2(0.75, 0.75) };
     float3 p = seen(int2((float2(at.xy) + offs[0]) * size / float2(CX, CY)), size);
+    float max_z = p.z;
     [unroll]
     for (int i = 1; i < 4; i++) {
         float3 q = seen(int2((float2(at.xy) + offs[i]) * size / float2(CX, CY)), size);
         if (q.z < p.z) p = q;
+        max_z = max(max_z, q.z);
     }
+    float min_z = p.z;
+    cells[2 * CELLS + 1 + at.y * CX + at.x] = float4(min_z, max_z, 0.0, 1.0);
     float w;
     if (p.z > 40.0) {
         p = normalize(p) * 40.0;
@@ -305,6 +319,34 @@ void place(uint3 at : SV_DispatchThreadID) {
         w = ze * ze;
     }
     cells[CELLS + 1 + at.y * CX + at.x] = float4(p, w);
+}
+groupshared float2 s_sky[64];
+[RootSignature(RS)]
+[numthreads(64, 1, 1)]
+void enclosure(uint gi : SV_GroupIndex) {
+    float2 acc = 0;
+    for (uint i = gi; i < CELLS; i += 64) {
+        uint cy = i / CX;
+        float2 zz = cells[2 * CELLS + 1 + i].xy;
+        float wgt = cy < (CY / 2) ? 1.5 : 0.5;
+        float sky = smoothstep(80.0, 180.0, zz.y) * smoothstep(15.0, 45.0, zz.x);
+        acc += float2(sky * wgt, wgt);
+    }
+    s_sky[gi] = acc;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint s = 32; s > 0; s >>= 1) {
+        if (gi < s) s_sky[gi] += s_sky[gi + s];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (gi == 0) {
+        float share = s_sky[0].x / max(s_sky[0].y, 1e-6);
+        float now = smoothstep(0.05, 0.22, share);
+        float4 was = cells[3 * CELLS + 1];
+        float rate = now > was.x ? 0.18 : 0.06;
+        float open = was.a > 0.0 ? lerp(was.x, now, rate) : now;
+        cells[3 * CELLS + 1] = float4(open, share, 0.0, 1.0);
+    }
 }
 #endif
 
@@ -503,6 +545,66 @@ void raise(uint3 at : SV_DispatchThreadID) {
 }
 #endif
 
+#if defined(AIR3) || defined(AIR4) || defined(AIR2_3) || defined(AIR2_4)
+float sample_cell_z(float2 uv) {
+    float2 g = clamp(uv, 0.0, 1.0) * float2(CX, CY) - 0.5;
+    int2 g0 = int2(floor(g));
+    float2 f = g - float2(g0);
+    float z = 0.0;
+    [unroll]
+    for (int dy = 0; dy <= 1; dy++) {
+        [unroll]
+        for (int dx = 0; dx <= 1; dx++) {
+            int2 q = clamp(g0 + int2(dx, dy), int2(0, 0), int2(CX - 1, CY - 1));
+            float2 zz = cells[2 * CELLS + 1 + uint(q.y) * CX + uint(q.x)].xy;
+            float cz = 0.5 * (zz.x + zz.y);
+            float w = (dx != 0 ? f.x : 1.0 - f.x) * (dy != 0 ? f.y : 1.0 - f.y);
+            z += w * cz;
+        }
+    }
+    return z;
+}
+
+float3 clean_air(float3 c, float2 uv, float slice_t, bool is_3d) {
+    c = any(isnan(c)) || any(isinf(c)) ? 0.0 : max(c, 0.0);
+    if (level <= 0.0) return 0.0;
+    float3 room_rgb = max(cells[CELLS].rgb, 1e-4);
+    float room = clamp(dot(room_rgb, LUMA), 0.004, 4.0);
+    float open = cells[3 * CELLS + 1].a > 0.0 ? saturate(cells[3 * CELLS + 1].x) : 0.0;
+    float dist_scale = 1.0;
+    if (constant <= 0.5) {
+        float screen_scale = lerp(is_3d ? 0.30 : 0.22, 1.0, smoothstep(1.5, 18.0, sample_cell_z(uv)));
+        if (is_3d) {
+            float slice_scale = lerp(0.25, 1.0, smoothstep(0.05, 0.55, slice_t));
+            dist_scale = min(slice_scale, screen_scale);
+        } else {
+            dist_scale = screen_scale;
+        }
+    }
+    float indoor_cap = room * level * dist_scale;
+    float outdoor_cap = max(room * 4.5, 6.0) * max(level * 6.0, 1.0);
+    float cap = lerp(indoor_cap, outdoor_cap, open * open);
+    if (cap <= 1e-6) return 0.0;
+    float luma = dot(c, LUMA);
+    float3 out_c = c;
+    float excess = 0.0;
+    if (luma > 0.5 * cap) {
+        float compressed = cap * luma / (luma + 0.5 * cap);
+        out_c *= compressed / max(luma, 1e-6);
+        excess = saturate((luma - cap) / max(luma, 1e-4));
+    }
+    float indoor = 1.0 - open;
+    if (indoor > 0.01) {
+        float3 room_tint = room_rgb / max(dot(room_rgb, LUMA), 1e-4);
+        float out_luma = dot(out_c, LUMA);
+        float blue_leak = out_c.b > 1.25 * max(out_c.r, out_c.g) ? 0.65 : 0.0;
+        float tint_amt = indoor * max(excess * 0.60, blue_leak);
+        out_c = lerp(out_c, room_tint * out_luma, tint_amt);
+    }
+    return out_c;
+}
+#endif
+
 #ifdef AIR3
 RWTexture3D<float3> scattered : register(u0);
 [RootSignature(RS)]
@@ -511,17 +613,9 @@ void air3(uint3 at : SV_DispatchThreadID) {
     uint w, h, d;
     scattered.GetDimensions(w, h, d);
     if (at.x >= w || at.y >= h || at.z >= d) return;
-    float3 c = scattered[at];
-    c = any(isnan(c)) || any(isinf(c)) ? 0.0 : max(c, 0.0);
-    float room = max(dot(cells[CELLS].rgb, LUMA), 1e-4);
-    float cap = room * level;
-    float luma = dot(c, LUMA);
-    if (luma > cap) c *= cap / max(luma, 1e-6);
-    if (room < 0.35 && c.b > 1.35 * max(c.r, c.g)) {
-        float neutral = max(c.r, c.g);
-        c.b = lerp(neutral, c.b, 0.35);
-    }
-    scattered[at] = c;
+    float2 uv = (float2(at.xy) + 0.5) / float2(max(w, 1u), max(h, 1u));
+    float slice_t = (float(at.z) + 0.5) / float(max(d, 1u));
+    scattered[at] = clean_air(scattered[at], uv, slice_t, true);
 }
 #endif
 
@@ -534,39 +628,61 @@ void air4(uint3 at : SV_DispatchThreadID) {
     scattered4.GetDimensions(w, h, d);
     if (at.x >= w || at.y >= h || at.z >= d) return;
     float4 v = scattered4[at];
-    float3 c = v.rgb;
-    c = any(isnan(c)) || any(isinf(c)) ? 0.0 : max(c, 0.0);
-    float room = max(dot(cells[CELLS].rgb, LUMA), 1e-4);
-    float cap = room * level;
-    float luma = dot(c, LUMA);
-    if (luma > cap) c *= cap / max(luma, 1e-6);
-    if (room < 0.35 && c.b > 1.35 * max(c.r, c.g)) {
-        float neutral = max(c.r, c.g);
-        c.b = lerp(neutral, c.b, 0.35);
-    }
-    scattered4[at] = float4(c, v.a);
+    float2 uv = (float2(at.xy) + 0.5) / float2(max(w, 1u), max(h, 1u));
+    float slice_t = (float(at.z) + 0.5) / float(max(d, 1u));
+    scattered4[at] = float4(clean_air(v.rgb, uv, slice_t, true), v.a);
+}
+#endif
+
+#ifdef AIR2_3
+RWTexture2D<float3> scattered2 : register(u0);
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void air2_3(uint3 at : SV_DispatchThreadID) {
+    uint w, h;
+    scattered2.GetDimensions(w, h);
+    if (at.x >= w || at.y >= h) return;
+    float2 uv = (float2(at.xy) + 0.5) / float2(max(w, 1u), max(h, 1u));
+    scattered2[at.xy] = clean_air(scattered2[at.xy], uv, 1.0, false);
+}
+#endif
+
+#ifdef AIR2_4
+RWTexture2D<float4> scattered2_4 : register(u0);
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void air2_4(uint3 at : SV_DispatchThreadID) {
+    uint w, h;
+    scattered2_4.GetDimensions(w, h);
+    if (at.x >= w || at.y >= h) return;
+    float4 v = scattered2_4[at.xy];
+    float2 uv = (float2(at.xy) + 0.5) / float2(max(w, 1u), max(h, 1u));
+    scattered2_4[at.xy] = float4(clean_air(v.rgb, uv, 1.0, false), v.a);
 }
 #endif
 "#;
 
-/// Bytes of the cells' buffer and of the points'.
+/// Bytes of the cells' buffer (mean + positions + depth summary + enclosure state) and of the points'.
 const CELLS: u64 = 32 * 18;
-const CELL_BYTES: u64 = (2 * CELLS + 1) * 16;
+const CELL_BYTES: u64 = (3 * CELLS + 2) * 16;
 const POINT_BYTES: u64 = 160 * 90 * 48;
 /// View pairs (depth, image) the pass cycles through in its heap: far more
 /// than the dispatches of the frames in flight.
-const PAIRS: u32 = 256;
+const PAIRS: u32 = 512;
 
 struct Pass {
     root: ID3D12RootSignature,
     keep: ID3D12PipelineState,
     mean: ID3D12PipelineState,
     place: ID3D12PipelineState,
+    enclosure: ID3D12PipelineState,
     gather: ID3D12PipelineState,
     raise: ID3D12PipelineState,
     reflect: ID3D12PipelineState,
     air3: ID3D12PipelineState,
     air4: ID3D12PipelineState,
+    air2_3: ID3D12PipelineState,
+    air2_4: ID3D12PipelineState,
     cells: ID3D12Resource,
     points: ID3D12Resource,
     views: ID3D12DescriptorHeap,
@@ -600,11 +716,14 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let keep = pipeline("KEEP", s!("keep"))?;
     let mean = pipeline("KEEP", s!("mean"))?;
     let place = pipeline("PLACE", s!("place"))?;
+    let enclosure = pipeline("PLACE", s!("enclosure"))?;
     let gather = pipeline("GATHER", s!("gather"))?;
     let raise = pipeline("RAISE", s!("raise"))?;
     let reflect = pipeline("REFLECT", s!("reflect_light"))?;
     let air3 = pipeline("AIR3", s!("air3"))?;
     let air4 = pipeline("AIR4", s!("air4"))?;
+    let air2_3 = pipeline("AIR2_3", s!("air2_3"))?;
+    let air2_4 = pipeline("AIR2_4", s!("air2_4"))?;
     let made = |bytes| buffer(bytes).ok_or_else(windows::core::Error::empty);
     let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     // SAFETY: plain heap creation and queries.
@@ -624,11 +743,14 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         keep,
         mean,
         place,
+        enclosure,
         gather,
         raise,
         reflect,
         air3,
         air4,
+        air2_3,
+        air2_4,
         cells: made(CELL_BYTES)?,
         points: made(POINT_BYTES)?,
         views,
@@ -685,30 +807,39 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     let (level, constant) = match (set(), role) {
         (Set::Off, _) => return false,
         // Volumetric fog capping uses room radiance from KEEP.
-        (Set::Constant(_), Role::Miss | Role::Radiance | Role::Air) => return false,
+        (Set::Constant(_), Role::Miss | Role::Radiance | Role::Air | Role::AirProbe) => return false,
         (_, Role::Air) => match air_cap() {
-            Some(cap) => (cap, 0.0f32),
+            Some(scale) => (0.16 * scale, 0.0f32),
+            None => return false,
+        },
+        (_, Role::AirProbe) => match air_cap() {
+            Some(scale) => (0.30 * scale, 1.0f32),
             None => return false,
         },
         (Set::Estimate(_), Role::Miss) => (reflected_level(), 0.0f32),
         (Set::Estimate(level), _) => (level, 0.0f32),
         (Set::Constant(level), _) => (0.0, level),
     };
-    // The estimate and volumetric air cap need a frame's light kept first.
-    if role != Role::Radiance && constant == 0.0 && !KEPT.load(Ordering::Relaxed) {
+    // The estimate and volumetric air cap need a frame's light kept first,
+    // and Air/AirProbe also need place/enclosure populated by Resolve.
+    if role != Role::Radiance && (matches!(role, Role::Air | Role::AirProbe) || constant == 0.0) && !KEPT.load(Ordering::Relaxed) {
+        return false;
+    }
+    if matches!(role, Role::Air | Role::AirProbe) && !GATHERED.load(Ordering::Relaxed) {
         return false;
     }
     // SAFETY: live resources.
     let (of, seen) = unsafe { (image.GetDesc(), depth.map(|d| d.GetDesc())) };
+    let is_3d = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
     let depth_format = match (role, &seen) {
-        (Role::Radiance | Role::Air, _) => None,
+        (Role::Radiance | Role::Air | Role::AirProbe, _) => None,
         (_, Some(d)) => match depth_read(d.Format) {
             Some(f) => Some(f),
             None => return false,
         },
         (_, None) => return false,
     };
-    static SAID: Mutex<[u32; 4]> = Mutex::new([0; 4]);
+    static SAID: Mutex<[u32; 5]> = Mutex::new([0; 5]);
     {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
         let said = &mut said[role as usize];
@@ -742,12 +873,12 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     };
     let image_view = D3D12_UNORDERED_ACCESS_VIEW_DESC {
         Format: of.Format,
-        ViewDimension: if role == Role::Air {
+        ViewDimension: if is_3d {
             D3D12_UAV_DIMENSION_TEXTURE3D
         } else {
             D3D12_UAV_DIMENSION_TEXTURE2D
         },
-        Anonymous: if role == Role::Air {
+        Anonymous: if is_3d {
             D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
                 Texture3D: D3D12_TEX3D_UAV {
                     MipSlice: 0,
@@ -809,6 +940,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
             Role::Resolve => {
                 if constant == 0.0 {
                     run(&pass.place, 4, 5, 1, &pass.cells);
+                    run(&pass.enclosure, 1, 1, 1, &pass.cells);
                     run(&pass.gather, 20, 12, 1, &pass.points);
                     GATHERED.store(true, Ordering::Relaxed);
                 }
@@ -820,19 +952,25 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
                 // the resolve has gathered them once.
                 if !GATHERED.load(Ordering::Relaxed) {
                     run(&pass.place, 4, 5, 1, &pass.cells);
+                    run(&pass.enclosure, 1, 1, 1, &pass.cells);
                     run(&pass.gather, 20, 12, 1, &pass.points);
                 }
                 run(&pass.reflect, of.Width.div_ceil(8) as u32, of.Height.div_ceil(8), 1, image);
             }
-            Role::Air => {
-                let pso = if of.Format == RADIANCE_FORMAT { &pass.air3 } else { &pass.air4 };
-                run(
-                    pso,
-                    of.Width.div_ceil(8) as u32,
-                    of.Height.div_ceil(8),
-                    u32::from(of.DepthOrArraySize).div_ceil(4),
-                    image,
-                );
+            Role::Air | Role::AirProbe => {
+                if is_3d {
+                    let pso = if of.Format == RADIANCE_FORMAT { &pass.air3 } else { &pass.air4 };
+                    run(
+                        pso,
+                        of.Width.div_ceil(8) as u32,
+                        of.Height.div_ceil(8),
+                        u32::from(of.DepthOrArraySize).div_ceil(4),
+                        image,
+                    );
+                } else {
+                    let pso = if of.Format == RADIANCE_FORMAT { &pass.air2_3 } else { &pass.air2_4 };
+                    run(pso, of.Width.div_ceil(8) as u32, of.Height.div_ceil(8), 1, image);
+                }
             }
         }
     }
@@ -889,8 +1027,17 @@ mod tests {
         assert_eq!(role(b"..CS_CacheScreenSpaceRadiance_eed2fc35.."), Some(Role::Radiance));
         assert_eq!(role(b"CS_TemporalResolve"), None);
         assert_eq!(role(b"..CS_RayMiss_de6b91a6_Wrapped.."), Some(Role::Miss));
+        assert_eq!(role(b"..CS_SpatialFilterAlpha_08e7839f_Wrapped.."), Some(Role::AirProbe));
+        assert_eq!(role(b"..CS_GatherAndShadeAlpha_Fallback_2ac320bb_Wrapped.."), Some(Role::AirProbe));
         assert_eq!(role(b"..CS_RayMiss_Volumetrics_3c5d8c00_Wrapped.."), Some(Role::Air));
+        assert_eq!(role(b"..CS_ResolveVolumetrics_a82a83f4_Wrapped.."), Some(Role::Air));
+        assert_eq!(role(b"..CS_ProcessScatteringVolume_bdc109a3_Wrapped.."), Some(Role::Air));
+        assert_eq!(role(b"..CS_ProcessTransmittanceVolume_bdc109a3_Wrapped.."), None);
         assert_eq!(role(b"..CS_AccumulateLocalLightInscatteringVolume_12345678.."), Some(Role::Air));
+        assert_eq!(role(b"..CS_TransmissionVolumetricsTemporal_f782a03c_Wrapped.."), Some(Role::Air));
+        assert_eq!(role(b"..CS_TransmissionVolumetricsTemporal_Tiled_60c4612a_Wrapped.."), Some(Role::Air));
+        assert_eq!(role(b"..CS_TransmissionVolumetricsTemporal_VolumePortalsOnly_f782a03c_Wrapped.."), Some(Role::Air));
+        assert_eq!(role(b"..CS_TransmissionVolumetricsSubmergedTemporal_112a46ae_Wrapped.."), None);
         assert_eq!(role(b"..CS_ScreenProbe_RayMiss_80a88544_Wrapped.."), None);
     }
 
@@ -910,11 +1057,14 @@ mod tests {
             ("KEEP", s!("keep")),
             ("KEEP", s!("mean")),
             ("PLACE", s!("place")),
+            ("PLACE", s!("enclosure")),
             ("GATHER", s!("gather")),
             ("RAISE", s!("raise")),
             ("REFLECT", s!("reflect_light")),
             ("AIR3", s!("air3")),
             ("AIR4", s!("air4")),
+            ("AIR2_3", s!("air2_3")),
+            ("AIR2_4", s!("air2_4")),
         ] {
             crate::host::compile(&format!("#define {part}\n{SOURCE}"), entry, s!("cs_5_1")).expect(part);
         }
