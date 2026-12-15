@@ -14,6 +14,7 @@ GPUs below DXR Tier 1.1 (such as GTX 1660 6 GB) lack `D3D12_RAYTRACING_TIER_1_1`
 
 Key modifications in this repository:
 
+- **GTX 1660 revision 3** limits excessive fog and diffusion blur indoors. It compares the scene before and after the fog blend, so it can recover contrast on silhouettes while preserving light sources that were already in the image. It also checks two wider rings of pixels at similar depth to catch clusters of white specks on fabric and door frames. The brightness limit follows the middle range of the current HDR image. The fog correction runs independently of the XeSS/FSR surface filter.
 - **GTX 1660 revision 2** filters the HDR scene before XeSS or FSR builds its frame history. It checks nearby pixels at similar depths to remove isolated white specks on surfaces such as bedding and door frames. A separate brightness limit softens large cool-white patches indoors. The filter skips distant views and fades out as more sky becomes visible. It requires ambient estimation, HDR and inverted depth. Native rendering without XeSS or FSR retains revision 1's lighting changes.
 - **`crates/larp-gpu/src/host.rs`**: Added `host_if_initialized()` and `raytracing_tier(device)` to query the active adapter's DXR tier.
 - **`crates/larp-gpu/src/rt.rs`**: Added `host_queries()`, returning `false` on GPUs below DXR Tier 1.1.
@@ -35,12 +36,12 @@ Key modifications in this repository:
 
 ## Quick Start (Windows x64)
 
-**Upgrading from R1** — Close VODKA, back up `vodka.exe` and replace just that file from the R2 ZIP. Keep the existing launcher, settings and shaders.
+**Upgrading from R1 or R2** — Close VODKA, back up `vodka.exe` and replace just that file from the R3 ZIP. Keep the existing launcher, settings and shaders. Look for `FogComposite` and `Diffusion` in the log for the two fog passes and `indoor surface filter before upscaling` for the HDR filter.
 
-1. Download **`vodka-gtx1660-v0.7.0-r2-win64.zip`** and **`SHA256SUMS.txt`** from [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
+1. Download **`vodka-gtx1660-v0.7.0-r3-win64.zip`** and **`SHA256SUMS.txt`** from [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r2-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r3-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -65,9 +66,11 @@ Key modifications in this repository:
 
 ## Início Rápido (Português BR)
 
-**Para atualizar da R1** — Feche o VODKA, guarde uma cópia do `vodka.exe` atual e substitua apenas esse arquivo pelo do ZIP da R2. Continue usando o mesmo `launch-gtx1660.ps1`. A R2 filtra os pontos brancos em superfícies próximas antes do XeSS ou FSR. Para conferir se o filtro foi ativado, procure `indoor surface filter before upscaling` no log durante uma partida.
+**Para atualizar da R1 ou R2** — Feche o VODKA, guarde uma cópia do `vodka.exe` atual e substitua apenas esse arquivo pelo do ZIP da R3. Continue usando o mesmo `launch-gtx1660.ps1`. Não é preciso trocar as configurações nem apagar o cache.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r2-win64.zip`** e **`SHA256SUMS.txt`** na aba [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
+A R3 reduz o excesso de névoa e desfoque em interiores. Para a cama e os batentes, o filtro agora busca grupos de pontos claros em superfícies próximas. Procure `FogComposite` e `Diffusion` no log para conferir as duas etapas da névoa. A mensagem `indoor surface filter before upscaling` indica que o filtro de superfícies entrou em ação antes do XeSS ou FSR.
+
+1. Baixe **`vodka-gtx1660-v0.7.0-r3-win64.zip`** e **`SHA256SUMS.txt`** na aba [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -89,7 +92,7 @@ Key modifications in this repository:
 | `LARP_RT=off` | Disables hardware ray tracing on DXR Tier 1.0 GPUs. |
 | `LARP_AMBIENT=0.85` | Sets the indirect lighting estimate. The default is `0.85`. Use `0`/`off` to disable the fallback or `constant:<level>` for flat ambient lighting. |
 | `LARP_AMBIENT_SHADE=1.2,0.7` | Sets crease shading strength and radius in metres. |
-| `LARP_AMBIENT_AIR=1.0` | Scales indoor volumetric fog/bar smoke enclosure caps relative to room radiance (`off` disables). |
+| `LARP_AMBIENT_AIR=1.0` | Scales the indoor fog, scattering and diffusion limits. Set to `off` to leave these passes untouched. |
 | `LARP_AMBIENT_SPECULAR=0.45` | Scales stand-in reflection intensity (lower avoids glowing indoor eyes/floors/glass). |
 | `LARP_CARD_COPIES_MB=256` | Caps title memory copies in VRAM (`64–1024 MiB`, auto `256 MiB` on `< 6 GiB` GPUs). |
 | `LARP_TEX_BLOCK_MB=16` | Sets D3D12MA streamed-texture heap block size (auto `16 MiB` on `< 6 GiB` GPUs). |
@@ -115,16 +118,17 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.2-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.3-portable
 cargo build --locked --release -p larp
 ```
 
-To check the actual D3D12 output on a hardware adapter, run the following in PowerShell. This test uses synthetic depth, light and reflection textures. It needs no game assets. On the ambient fallback path it also checks two HDR formats and reports the GPU time for the surface filter alone. Each timing averages 16 passes at 1280×720, with one quarter of the synthetic image brightly lit. Frame rate in the game depends on the rest of the rendering workload.
+To check D3D12 output on a hardware adapter, run the following in PowerShell. This test uses synthetic textures and needs no game assets. On the ambient fallback path it checks two HDR formats, a bright cluster, a distant window, coloured lights and a light shaft over a silhouette. The separate GPU timings for the surface filter and fog correction each average 16 passes at 1280×720. The fog timing includes the snapshot copy. In-game frame rate depends on the rest of the rendering workload.
 
 ```powershell
 $env:LARP_AMBIENT = '0.85'
 $env:LARP_AMBIENT_SHADE = '1.35,0.75'
 $env:LARP_AMBIENT_SPECULAR = '0.45'
+$env:LARP_AMBIENT_AIR = '1.0'
 cargo test --locked -p larp-gpu --lib ambient -- --include-ignored --nocapture --test-threads=1
 ```
 

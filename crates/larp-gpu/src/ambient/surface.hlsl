@@ -1,7 +1,7 @@
 // Linear HDR at render resolution, before the upscaler accumulates history.
 // The input is immutable. Depth and colour use the same jittered texel grid.
-#define RS "RootConstants(num32BitConstants=2,b0), DescriptorTable(SRV(t0,numDescriptors=2),UAV(u0)), UAV(u1)"
-cbuffer Dimensions : register(b0) { uint2 size; };
+#define RS "RootConstants(num32BitConstants=3,b0), DescriptorTable(SRV(t0,numDescriptors=2),UAV(u0)), UAV(u1)"
+cbuffer Dimensions : register(b0) { uint2 size; uint queue_index; };
 Texture2D<float4> scene : register(t0);
 Texture2D<float> depth : register(t1);
 RWTexture2D<float4> clean : register(u0);
@@ -13,12 +13,82 @@ bool invalid_color(float3 rgb) {
     return any((asuint(rgb) & 0x7f800000u) == 0x7f800000u);
 }
 
-void filter_color(int2 p, inout float3 rgb, float4 room) {
+// Screen radiance and the pre-exposed HDR scene can differ by several
+// stops. Measure the current scene, ignoring sky and far windows. The
+// band around the median resists a large white patch without jumping by
+// half a stop when one sample crosses the median.
+groupshared uint histogram[64];
+[RootSignature(RS)]
+[numthreads(16, 16, 1)]
+void measure(uint3 tid : SV_GroupThreadID, uint i : SV_GroupIndex) {
+    if (i < 64) histogram[i] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    uint2 p = ((tid.xy * 2 + 1) * size) / 32;
+    float3 rgb = scene.Load(int3(p, 0)).rgb;
+    float y = dot(rgb, LUMA);
+    if (depth.Load(int3(p, 0)) > 0.003 && !invalid_color(rgb) && y > 1e-6) {
+        uint bin = (uint)clamp(round(2.0 * log2(y)) + 40.0, 0.0, 63.0);
+        InterlockedAdd(histogram[bin], 1);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (i == 0) {
+        uint total = 0, n = 0;
+        [loop] for (uint b = 0; b < 64; ++b) total += histogram[b];
+        float base = max(cells[ROOM_INDEX].z, 0.004);
+        if (total >= 32) {
+            uint lo = total * 3u / 8u;
+            uint hi = total - lo;
+            float sum = 0.0;
+            [loop] for (uint j = 0; j < 64; ++j) {
+                uint start = clamp(n, lo, hi);
+                n += histogram[j];
+                sum += (float(j) - 40.0) * float(clamp(n, lo, hi) - start);
+                if (n >= hi) break;
+            }
+            base = exp2(0.5 * sum / float(hi - lo));
+        }
+        cells[ROOM_INDEX + 1 + queue_index] = float4(base, 0, 0, 1);
+    }
+}
+
+// A block of bright pixels can supply all eight neighbours of its centre.
+// Take two wider rings and reconstruct only from darker samples at a
+// matching depth. Never sample a bright window behind the foreground.
+void repair_cluster(int2 p, float z, float y, float base, float cool, inout float3 rgb) {
+    float3 sum = 0;
+    float weight = 0;
+    uint matched = 0, dark = 0;
+    [loop]
+    for (uint i = 0; i < 16; ++i) {
+        uint k = (i & 7u) + ((i & 7u) >= 4u ? 1u : 0u);
+        int radius = i < 8 ? 3 : 6;
+        int2 q = p + (int2(k % 3u, k / 3u) - 1) * radius;
+        if (any(q < 0) || any(q >= int2(size))) continue;
+        float d = depth.Load(int3(q, 0));
+        if (abs(d - z) > z * 0.055) continue;
+        float3 other = scene.Load(int3(q, 0)).rgb;
+        if (invalid_color(other)) continue;
+        matched++;
+        float v = max(0.0, dot(other, LUMA));
+        if (v > min(0.46 * y, 2.0 * base)) continue;
+        dark++;
+        float w = (i < 8 ? 2.0 : 1.0) * rcp(1.0 + 60.0 * abs(d - z) / z);
+        sum += other * w;
+        weight += w;
+    }
+    if (dark < 3) return;
+    float3 local = sum / max(weight, 1e-6);
+    float fraction = float(dark) / float(max(matched, 1u));
+    float contrast = y / max(dot(local, LUMA), base * 0.55);
+    float mix = smoothstep(0.20, 0.68, fraction) * smoothstep(2.5, 5.0, contrast);
+    rgb = lerp(rgb, local, mix * cool);
+}
+
+void filter_color(int2 p, inout float3 rgb, float4 room, float base) {
     if (invalid_color(rgb)) { rgb = 0.0; return; }
-    float indoor = 1.0 - saturate(room.x);
+    float indoor = 1.0 - smoothstep(0.15, 0.90, room.x);
     if (room.w <= 0.0 || indoor < 0.01) return;
     float y = dot(rgb, LUMA);
-    float base = max(room.z, 0.004);
     // Low and middle tones do not need a neighbourhood search.
     if (y <= 1.5 * base) return;
     float z = depth.Load(int3(p, 0));
@@ -55,14 +125,20 @@ void filter_color(int2 p, inout float3 rgb, float4 room) {
         result = lerp(rgb, local, spike);
     }
 
-    // Broad cool-white patches can pass a spatial outlier test. Compress
-    // just their excess energy, keeping fabric gradients and warm light.
+    float peak = max(result.r, max(result.g, result.b));
+    float neutral = smoothstep(0.72, 0.97, min(result.g, result.b) / max(result.r, 1e-5));
+    // Do not turn a saturated blue/green sign into a grey surface.
+    neutral *= smoothstep(0.28, 0.60, min(result.r, min(result.g, result.b)) / max(peak, 1e-5));
     float lum = dot(result, LUMA);
-    float knee = base * 3.5;
-    if (lum > knee) {
-        float neutral = smoothstep(0.72, 0.98, min(result.g, result.b) / max(result.r, 1e-5));
+    if (neutral > 0.0 && lum > base * 2.0) {
+        repair_cluster(p, z, lum, base, neutral, result);
+        lum = dot(result, LUMA);
+    }
+    float knee = base * 1.85;
+    if (lum > knee && neutral > 0.0) {
         float excess = lum - knee;
-        float limit = knee + excess * knee / (knee + excess);
+        float range = base * 1.35;
+        float limit = knee + excess * range / (range + excess);
         result *= lerp(1.0, limit / lum, neutral);
     }
     rgb = lerp(rgb, result, indoor * near_surface);
@@ -73,6 +149,6 @@ void filter_color(int2 p, inout float3 rgb, float4 room) {
 void main(uint3 at : SV_DispatchThreadID) {
     if (any(at.xy >= size)) return;
     float4 c = scene.Load(int3(at.xy, 0));
-    filter_color(at.xy, c.rgb, cells[ROOM_INDEX]);
+    filter_color(at.xy, c.rgb, cells[ROOM_INDEX], cells[ROOM_INDEX + 1 + queue_index].x);
     clean[at.xy] = c;
 }

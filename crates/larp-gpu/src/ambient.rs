@@ -61,6 +61,7 @@ use crate::host::{HostList, host};
 
 mod surface;
 pub(crate) use surface::Surface;
+pub(crate) mod fog;
 
 /// Programs of the title the stand-in follows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -82,6 +83,10 @@ pub(crate) enum Role {
     /// Upstream 3D volumetric GI probe grid (`CS_SpatialFilterAlpha`,
     /// `CS_GatherAndShadeAlpha_Fallback`): tempered indoors when BVH roof hits miss.
     AirProbe,
+    /// The full-resolution, in-place blend of scene colour with atmospheric light.
+    FogComposite,
+    /// Scalar weight for the later diffusion blur.
+    Diffusion,
 }
 
 /// The program's part in this, by its name in the container.
@@ -95,6 +100,10 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::Miss)
     } else if variant(container, b"CS_ResolveScreenSpace_") || variant(container, b"CS_ResolveScreenSpace_GBufferSSR_") {
         Some(Role::ScreenSpace)
+    } else if variant(container, b"CS_ApplyCombinedDeferred_") || variant(container, b"CS_ApplyCombinedDeferredAddFogMod_") {
+        Some(Role::FogComposite)
+    } else if variant(container, b"CS_GenerateDiffusionMask_") {
+        Some(Role::Diffusion)
     } else if has(b"CS_SpatialFilterAlpha") || has(b"CS_GatherAndShadeAlpha_Fallback") {
         Some(Role::AirProbe)
     } else if has(b"CS_AccumulateLocalLightInscatteringVolume")
@@ -266,7 +275,8 @@ cbuffer Set : register(b0) {
     float near; float tan_y; uint width; uint height;
     float follow; float most;
 };
-Texture2D<float> depth : register(t0);
+// The composite pass binds its pre-fog colour snapshot here instead.
+Texture2D<float4> input_image : register(t0);
 // Cells: the light they send out (then, at CELLS, the slow mean), from
 // CELLS + 1 on where they are.
 RWStructuredBuffer<float4> cells : register(u1);
@@ -276,7 +286,7 @@ static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 
 // The point seen at a texel, in metres from the eye (x right, y up, z away).
 float3 seen(int2 p, float2 size) {
-    float d = depth.Load(int3(clamp(p, int2(0, 0), int2(size) - 1), 0));
+    float d = input_image.Load(int3(clamp(p, int2(0, 0), int2(size) - 1), 0)).x;
     float z = min(near / max(d, 1e-7), 1000.0);
     float2 ndc = (float2(p) + 0.5) / size * 2.0 - 1.0;
     return float3(ndc.x * tan_y * size.x / size.y * z, -ndc.y * tan_y * z, z);
@@ -652,7 +662,9 @@ float3 clean_air(float3 c, float2 uv, float slice_t, bool is_3d) {
     }
     float indoor_cap = room * level * dist_scale;
     float outdoor_cap = max(room * 4.5, 6.0) * max(level * 6.0, 1.0);
-    float cap = lerp(indoor_cap, outdoor_cap, open * open);
+    // A small opening previously added part of an absolute outdoor limit
+    // (up to several times the room brightness) to every indoor fog cell.
+    float cap = lerp(indoor_cap, outdoor_cap, smoothstep(0.35, 1.0, open));
     if (cap <= 1e-6) return 0.0;
     float luma = dot(c, LUMA);
     float3 out_c = c;
@@ -733,7 +745,8 @@ void air2_4(uint3 at : SV_DispatchThreadID) {
 
 /// Bytes of the cells' buffer (mean + positions + depth summary + enclosure state) and of the points'.
 const CELLS: u64 = 32 * 18;
-const CELL_BYTES: u64 = (3 * CELLS + 2) * 16;
+// The last two float4s hold current HDR statistics, one per queue.
+const CELL_BYTES: u64 = (3 * CELLS + 4) * 16;
 const POINT_BYTES: u64 = 160 * 90 * 48;
 /// Each dispatch gets a table of three slots. The pre-upscale pass needs
 /// colour, depth and output. The earlier passes use only the first two.
@@ -754,6 +767,8 @@ struct Pass {
     air4: ID3D12PipelineState,
     air2_3: ID3D12PipelineState,
     air2_4: ID3D12PipelineState,
+    composite: ID3D12PipelineState,
+    diffusion: ID3D12PipelineState,
     cells: ID3D12Resource,
     points: ID3D12Resource,
     views: ID3D12DescriptorHeap,
@@ -770,7 +785,7 @@ unsafe impl Sync for Pass {}
 fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -> windows::core::Result<Pass> {
     let mut root: Option<ID3D12RootSignature> = None;
     let mut pipeline = |part: &str, entry| -> windows::core::Result<ID3D12PipelineState> {
-        let code = crate::host::compile(&format!("#define {part}\n{SOURCE}"), entry, s!("cs_5_1"))?;
+        let code = crate::host::compile(&format!("#define {part}\n{SOURCE}\n{}", fog::SOURCE), entry, s!("cs_5_1"))?;
         // SAFETY: the root signature is inside the shader; plain creations.
         unsafe {
             if root.is_none() {
@@ -796,6 +811,8 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let air4 = pipeline("AIR4", s!("air4"))?;
     let air2_3 = pipeline("AIR2_3", s!("air2_3"))?;
     let air2_4 = pipeline("AIR2_4", s!("air2_4"))?;
+    let composite = pipeline("COMPOSITE", s!("composite"))?;
+    let diffusion = pipeline("DIFFUSION", s!("diffusion"))?;
     let made = |bytes| buffer(bytes).ok_or_else(windows::core::Error::empty);
     let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     // SAFETY: plain heap creation and queries.
@@ -824,6 +841,8 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         air4,
         air2_3,
         air2_4,
+        composite,
+        diffusion,
         cells: made(CELL_BYTES)?,
         points: made(POINT_BYTES)?,
         views,
@@ -888,7 +907,11 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     let (level, constant) = match (set(), role) {
         (Set::Off, _) => return false,
         // Volumetric fog capping uses room radiance from KEEP.
-        (Set::Constant(_), Role::Miss | Role::ScreenSpace | Role::Radiance | Role::Air | Role::AirProbe) => return false,
+        (Set::Constant(_), Role::Miss | Role::ScreenSpace | Role::Radiance | Role::Air | Role::AirProbe | Role::FogComposite | Role::Diffusion) => return false,
+        (_, Role::FogComposite | Role::Diffusion) => match air_cap() {
+            Some(scale) => (scale, 0.0f32),
+            None => return false,
+        },
         (_, Role::Air) => match air_cap() {
             Some(scale) => (0.16 * scale, 0.0f32),
             None => return false,
@@ -903,7 +926,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     };
     // The estimate needs a frame's light first. The screen and air passes
     // also need place/enclosure populated by Resolve.
-    let needs_enclosure = matches!(role, Role::ScreenSpace | Role::Air | Role::AirProbe);
+    let needs_enclosure = matches!(role, Role::ScreenSpace | Role::Air | Role::AirProbe | Role::FogComposite | Role::Diffusion);
     if role != Role::Radiance && (needs_enclosure || constant == 0.0) && !KEPT.load(Ordering::Relaxed) {
         return false;
     }
@@ -914,14 +937,16 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     let (of, seen) = unsafe { (image.GetDesc(), depth.map(|d| d.GetDesc())) };
     let is_3d = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
     let depth_format = match (role, &seen) {
-        (Role::Radiance | Role::ScreenSpace | Role::Air | Role::AirProbe, _) => None,
+        (Role::Radiance | Role::ScreenSpace | Role::Air | Role::AirProbe | Role::Diffusion, _) => None,
+        (Role::FogComposite, Some(d)) if d.Format == of.Format && d.Width == of.Width && d.Height == of.Height => Some(d.Format),
+        (Role::FogComposite, _) => return false,
         (_, Some(d)) => match depth_read(d.Format) {
             Some(f) => Some(f),
             None => return false,
         },
         (_, None) => return false,
     };
-    static SAID: Mutex<[u32; 6]> = Mutex::new([0; 6]);
+    static SAID: Mutex<[u32; 8]> = Mutex::new([0; 8]);
     {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
         let said = &mut said[role as usize];
@@ -1041,6 +1066,10 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
             Role::ScreenSpace => {
                 run(&pass.screen, of.Width.div_ceil(8) as u32, of.Height.div_ceil(8), 1, image);
             }
+            Role::FogComposite | Role::Diffusion => {
+                let pso = if role == Role::FogComposite { &pass.composite } else { &pass.diffusion };
+                run(pso, of.Width.div_ceil(8) as u32, of.Height.div_ceil(8), 1, image);
+            }
             Role::Air | Role::AirProbe => {
                 if is_3d {
                     let pso = if of.Format == RADIANCE_FORMAT { &pass.air3 } else { &pass.air4 };
@@ -1124,6 +1153,11 @@ mod tests {
         assert_eq!(role(b"..CS_RayMiss_Volumetrics_3c5d8c00_Wrapped.."), Some(Role::Air));
         assert_eq!(role(b"..CS_ResolveVolumetrics_a82a83f4_Wrapped.."), Some(Role::Air));
         assert_eq!(role(b"..CS_ProcessScatteringVolume_bdc109a3_Wrapped.."), Some(Role::Air));
+        assert_eq!(role(b"CS_ApplyCombinedDeferred_1e5750b4_Wrapped"), Some(Role::FogComposite));
+        assert_eq!(role(b"CS_ApplyCombinedDeferredAddFogMod_1e5750b4_Wrapped"), Some(Role::FogComposite));
+        assert_eq!(role(b"CS_GenerateDiffusionMask_9c2d450c_Wrapped"), Some(Role::Diffusion));
+        assert_eq!(role(b"CS_ApplyCombinedDeferredWater_1e5750b4_Wrapped"), None);
+        assert_eq!(role(b"CS_ProcessTransmittanceVolume_bdc109a3_Wrapped"), None);
         assert_eq!(role(b"..CS_ProcessTransmittanceVolume_bdc109a3_Wrapped.."), None);
         assert_eq!(role(b"..CS_AccumulateLocalLightInscatteringVolume_12345678.."), Some(Role::Air));
         assert_eq!(role(b"..CS_TransmissionVolumetricsTemporal_f782a03c_Wrapped.."), Some(Role::Air));
@@ -1182,8 +1216,10 @@ mod tests {
             ("AIR4", s!("air4")),
             ("AIR2_3", s!("air2_3")),
             ("AIR2_4", s!("air2_4")),
+            ("COMPOSITE", s!("composite")),
+            ("DIFFUSION", s!("diffusion")),
         ] {
-            crate::host::compile(&format!("#define {part}\n{SOURCE}"), entry, s!("cs_5_1")).expect(part);
+            crate::host::compile(&format!("#define {part}\n{SOURCE}\n{}", fog::SOURCE), entry, s!("cs_5_1")).expect(part);
         }
         let Some(host) = host() else {
             return;

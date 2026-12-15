@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0-gtx1660.3] - 2026-12-15
+
+- Added a correction for indoor fog that restores contrast on nearby surfaces by comparing the HDR image before and after the fog blend. Limited the diffusion blur mask separately. Both controls follow `LARP_AMBIENT_AIR`.
+- Added wider depth checks for groups of bright pixels and limited cool-white highlights using a band around the current HDR image's median brightness. Distant windows, warm lights and saturated colours have separate test cases.
+- Extended the D3D12 readback test to measure fog and surface passes separately, including the cost of saving the pre-fog image.
+
 ## [0.7.0-gtx1660.2] - 2026-12-14
 
 - Added a depth-aware HDR filter before XeSS and FSR to suppress bright specks on nearby indoor surfaces and soften excessive white highlights on fabrics and door frames.

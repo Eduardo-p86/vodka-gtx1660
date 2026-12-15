@@ -5124,6 +5124,7 @@ impl State {
             })
         });
         list.bump_indirect_epoch();
+        let fog = self.begin_fog(list, p);
         match p.group_base {
             Some((param, dword)) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
@@ -5148,12 +5149,38 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
         inc_dispatched();
-        if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
+        if let Some(fog) = fog {
+            if fog.finish(list) {
+                self.mark_replay_needed(false);
+            }
+        } else if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
+            && crate::ambient::fog::binding(role).is_none()
             && crate::ambient::on()
             && self.ambient(list, p, role)
         {
             self.mark_replay_needed(false);
         }
+    }
+
+    /// Only the two known, single-output fog programs are eligible. Do
+    /// not substitute another UAV if a descriptor is missing.
+    fn begin_fog(&self, list: &HostList, p: &HostPipeline) -> Option<crate::ambient::fog::Fog> {
+        let stage = p.stages.first()?;
+        let role = stage.shader.ambient?;
+        let (slot, offset) = crate::ambient::fog::binding(role)?;
+        let mut outputs = stage.translated().used.iter().filter(|u| u.kind == ResourceType::Uav);
+        let out = outputs.next()?;
+        if outputs.next().is_some() || out.root != RootType::Table || (out.slot, out.table_offset_dwords) != (slot, offset) {
+            return None;
+        }
+        let &Root::Table(table) = self.roots_ref(true).get(usize::from(slot))? else { return None };
+        let view = crate::descriptor::view(table + u64::from(offset) * 4)?;
+        let View::Unordered(resource, _, desc) = crate::descriptor::host::placed_texture(&view).unwrap_or(view) else { return None };
+        if let Some(d) = desc && (d[1] != 4 || d[2] != 0 || d[3] != 0) {
+            return None;
+        }
+        let image = crate::resource::host_resource(resource as This)?.clone();
+        crate::ambient::fog::Fog::begin(list, role, image)
     }
 
     /// The stand-in for the indirect light after a dispatch of `p`
@@ -5294,10 +5321,10 @@ impl State {
                 };
                 found
             }
-            Role::ScreenSpace | Role::Air | Role::AirProbe => unreachable!("handled above"),
+            Role::ScreenSpace | Role::Air | Role::AirProbe | Role::FogComposite | Role::Diffusion => unreachable!("handled separately"),
         };
         let depth = match role {
-            Role::Radiance | Role::ScreenSpace | Role::Air | Role::AirProbe => None,
+            Role::Radiance | Role::ScreenSpace | Role::Air | Role::AirProbe | Role::FogComposite | Role::Diffusion => None,
             Role::Resolve => {
                 let fits = |d: &D3D12_RESOURCE_DESC| {
                     crate::ambient::depth_read(d.Format).is_some() && (d.Width, d.Height) == (of.Width, of.Height)
@@ -8385,6 +8412,7 @@ impl State {
         });
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached on `self.last_sig`.
+        let fog = if kind == DISPATCH { self.begin_fog(list, p) } else { None };
         let signature = &self.last_sig.2.as_ref().unwrap().0;
         if let Some((param, dword)) = parts {
             unsafe {
@@ -8421,7 +8449,11 @@ impl State {
         }
         // Ray misses, the subsequent screen-space resolve and volumetric air
         // can all run through ExecuteIndirect.
-        if kind == DISPATCH
+        if let Some(fog) = fog {
+            if fog.finish(list) {
+                self.mark_replay_needed(false);
+            }
+        } else if kind == DISPATCH
             && let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
             && matches!(role, crate::ambient::Role::Miss | crate::ambient::Role::ScreenSpace | crate::ambient::Role::Air | crate::ambient::Role::AirProbe)
             && crate::ambient::on()

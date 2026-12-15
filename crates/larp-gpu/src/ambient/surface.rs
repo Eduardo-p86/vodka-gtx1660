@@ -15,11 +15,19 @@ pub(super) fn note_resolve() {
     RESOLVED.store(crate::frame::current(), Relaxed);
 }
 
+fn fresh(frame: u64, resolved: u64) -> bool {
+    frame.checked_sub(resolved).is_some_and(|age| age <= 1)
+}
+
+pub(super) fn recent() -> bool {
+    fresh(crate::frame::current(), RESOLVED.load(Relaxed))
+}
+
 fn active(flags: u32, frame: u64, resolved: u64) -> bool {
     // FidelityFX HDR and inverted depth. Do not reuse stale room lighting
     // when the title stops resolving the world, e.g. in a menu.
     const REQUIRED: u32 = 1 | (1 << 3);
-    flags & REQUIRED == REQUIRED && frame.checked_sub(resolved).is_some_and(|age| age <= 1)
+    flags & REQUIRED == REQUIRED && fresh(frame, resolved)
 }
 
 fn formats(
@@ -50,33 +58,41 @@ fn formats(
 
 struct Pipeline {
     root: ID3D12RootSignature,
+    measure: ID3D12PipelineState,
     pso: ID3D12PipelineState,
 }
 
-fn shader() -> windows::core::Result<Vec<u8>> {
+fn shader(entry: windows::core::PCSTR) -> windows::core::Result<Vec<u8>> {
     let source = format!(
         "#define ROOM_INDEX {}\n{}",
         3 * CELLS + 1,
         include_str!("surface.hlsl")
     );
-    crate::host::compile(&source, s!("main"), s!("cs_5_1"))
+    crate::host::compile(&source, entry, s!("cs_5_1"))
 }
 
 impl Pipeline {
     fn new(device: &ID3D12Device) -> windows::core::Result<Self> {
-        let code = shader()?;
+        let code = shader(s!("main"))?;
+        let meter = shader(s!("measure"))?;
         // SAFETY: code contains the signature and stays alive through PSO creation.
         unsafe {
             let root: ID3D12RootSignature = device.CreateRootSignature(0, &code)?;
-            let pso = device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                pRootSignature: std::mem::transmute_copy(&root),
-                CS: D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: code.as_ptr().cast(),
-                    BytecodeLength: code.len(),
-                },
-                ..Default::default()
-            })?;
-            Ok(Self { root, pso })
+            let make = |code: &[u8]| {
+                device.CreateComputePipelineState::<ID3D12PipelineState>(
+                    &D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                        pRootSignature: std::mem::transmute_copy(&root),
+                        CS: D3D12_SHADER_BYTECODE {
+                            pShaderBytecode: code.as_ptr().cast(),
+                            BytecodeLength: code.len(),
+                        },
+                        ..Default::default()
+                    },
+                )
+            };
+            let pso = make(&code)?;
+            let measure = make(&meter)?;
+            Ok(Self { root, measure, pso })
         }
     }
 }
@@ -86,6 +102,11 @@ impl Pipeline {
 #[derive(Default)]
 pub(crate) struct Surface {
     pipeline: OnceLock<Option<Pipeline>>,
+    scratch: Scratch,
+}
+
+#[derive(Default)]
+pub(super) struct Scratch {
     scratch: Mutex<[Option<ID3D12Resource>; 2]>,
 }
 
@@ -139,12 +160,13 @@ mod tests {
 
     #[test]
     fn surface_shader_compiles() {
-        shader().expect("HDR surface shader");
+        shader(s!("measure")).expect("current HDR exposure");
+        shader(s!("main")).expect("HDR surface shader");
     }
 }
 
-impl Surface {
-    fn target(
+impl Scratch {
+    pub(super) fn target(
         &self,
         device: &ID3D12Device,
         compute: bool,
@@ -195,15 +217,11 @@ impl Surface {
         let output: ID3D12Resource = output?;
         crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &output);
         *slot = Some(output.clone());
-        tracing::info!(
-            width,
-            height,
-            format = format.0,
-            "indoor surface filter before upscaling"
-        );
         Some(output)
     }
+}
 
+impl Surface {
     /// Both inputs are already readable by compute. The upscaler sets its
     /// own bindings next and its caller invalidates the host state afterwards.
     pub(crate) fn filter(
@@ -234,7 +252,15 @@ impl Surface {
                     .ok()
             })
             .as_ref()?;
-        let out = self.target(device, list.compute, rgb, size)?;
+        let out = self.scratch.target(device, list.compute, rgb, size)?;
+        static STARTED: std::sync::Once = std::sync::Once::new();
+        STARTED.call_once(|| {
+            tracing::info!(
+                ?size,
+                format = rgb.0,
+                "indoor surface filter before upscaling"
+            )
+        });
         let srv = |format| D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: format,
             ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -255,6 +281,7 @@ impl Surface {
         list.keep(&pass.views);
         list.keep(&pipeline.root);
         list.keep(&pipeline.pso);
+        list.keep(&pipeline.measure);
         crate::cardzones::own(list, "layer: indoor surface filter");
         // SAFETY: a fresh descriptor table, an open list and retained resources.
         // Only our private texture changes state. The transition orders the
@@ -266,11 +293,16 @@ impl Surface {
             cmd.ResourceBarrier(&[transition(&out, READ, WRITE)]);
             cmd.SetDescriptorHeaps(&[Some(pass.views.clone())]);
             cmd.SetComputeRootSignature(&pipeline.root);
-            cmd.SetPipelineState(&pipeline.pso);
-            cmd.SetComputeRoot32BitConstants(0, 2, size.as_ptr().cast(), 0);
+            let params = [size[0], size[1], u32::from(list.compute)];
+            cmd.SetComputeRoot32BitConstants(0, 3, params.as_ptr().cast(), 0);
             cmd.SetComputeRootDescriptorTable(1, table);
             cmd.SetComputeRootUnorderedAccessView(2, pass.cells.GetGPUVirtualAddress());
+            cmd.SetPipelineState(&pipeline.measure);
+            cmd.Dispatch(1, 1, 1);
+            super::uav_barrier(cmd, &pass.cells);
+            cmd.SetPipelineState(&pipeline.pso);
             cmd.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+            super::uav_barrier(cmd, &pass.cells);
             cmd.ResourceBarrier(&[transition(&out, WRITE, READ)]);
         }
         Some(out)
