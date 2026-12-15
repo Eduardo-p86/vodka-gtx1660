@@ -350,7 +350,10 @@ void place(uint3 at : SV_DispatchThreadID) {
         max_z = max(max_z, q.z);
     }
     float min_z = p.z;
-    cells[2 * CELLS + 1 + at.y * CX + at.x] = float4(min_z, max_z, 0.0, 1.0);
+    // Compute the fog weight and air depth once per cell. Each pixel
+    // and each volume slice interpolates four of these values.
+    float interior_weight = 1.0 - smoothstep(12.0, 36.0, min_z);
+    cells[2 * CELLS + 1 + at.y * CX + at.x] = float4(min_z, max_z, interior_weight, 0.5 * (min_z + max_z));
     float w;
     if (p.z > 40.0) {
         p = normalize(p) * 40.0;
@@ -411,20 +414,26 @@ void gather(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         s_pos[gi] = cells[CELLS + 1 + base + gi];
         s_rad[gi] = cells[base + gi].rgb;
         GroupMemoryBarrierWithGroupSync();
+        // Overlap independent loads and reciprocal operations without
+        // changing the order of the 64 contributions in this tile.
         [loop]
-        for (uint j = 0; j < 64; j++) {
-            float4 c = s_pos[j];
-            float3 L = s_rad[j];
-            float3 d = c.xyz - p;
-            float dd = dot(d, d);
-            float w = c.w / (dd + r2);
-            float3 dir = d * rsqrt(dd + 0.25 * r2);
-            whole += w;
-            toward += w * dir;
-            light += w * L;
-            red += w * L.r * dir;
-            green += w * L.g * dir;
-            blue += w * L.b * dir;
+        for (uint block = 0; block < 64; block += 4) {
+            [unroll]
+            for (uint tap = 0; tap < 4; ++tap) {
+                uint j = block + tap;
+                float4 c = s_pos[j];
+                float3 d = c.xyz - p;
+                float dd = dot(d, d);
+                float w = c.w / (dd + r2);
+                float3 dir = d * rsqrt(dd + 0.25 * r2);
+                float3 weighted = w * s_rad[j];
+                whole += w;
+                toward += w * dir;
+                light += weighted;
+                red += weighted.r * dir;
+                green += weighted.g * dir;
+                blue += weighted.b * dir;
+            }
         }
         GroupMemoryBarrierWithGroupSync();
     }
@@ -565,9 +574,16 @@ void raise(uint3 at : SV_DispatchThreadID) {
         if (strength > 0.0 && px >= 1.5) {
             float sum = 0.0;
             const int N = 8;
+            // Rotate the same eight golden-angle offsets once per pixel.
+            // The unrolled spiral itself is constant at compile time.
+            float s, co;
+            sincos(noise * 6.2831853, s, co);
+            float2 axis = float2(co, s) * px;
+            [unroll]
             for (int i = 0; i < N; i++) {
-                float a = i * 2.399963 + noise * 6.2831853;
-                float2 o = float2(cos(a), sin(a)) * (sqrt((i + 0.5) / N) * px);
+                float a = i * 2.399963;
+                float2 tap = float2(cos(a), sin(a)) * sqrt((i + 0.5) / N);
+                float2 o = tap.x * axis + tap.y * float2(-axis.y, axis.x);
                 float3 v = seen(p + int2(round(o)), size) - c;
                 float vv = dot(v, v);
                 float over = dot(v, n) - 0.004 * c.z - 0.005;
@@ -605,6 +621,11 @@ void raise(uint3 at : SV_DispatchThreadID) {
     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
     found = clamp(found, 0.2 * all, 2.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+    // The old probe has exactly zero weight throughout a closed room.
+    [branch] if (outside <= 0.0) {
+        light[p] = pack(found);
+        return;
+    }
     float3 was = unpack(light[p]);
     // Magenta/violet garbage the probes' memory held (green far under red and
     // blue), and the bluer kind of it: dropped, as VIctory-Belobug-AMD does.
@@ -635,8 +656,7 @@ float sample_cell_z(float2 uv) {
         [unroll]
         for (int dx = 0; dx <= 1; dx++) {
             int2 q = clamp(g0 + int2(dx, dy), int2(0, 0), int2(CX - 1, CY - 1));
-            float2 zz = cells[2 * CELLS + 1 + uint(q.y) * CX + uint(q.x)].xy;
-            float cz = 0.5 * (zz.x + zz.y);
+            float cz = cells[2 * CELLS + 1 + uint(q.y) * CX + uint(q.x)].w;
             float w = (dx != 0 ? f.x : 1.0 - f.x) * (dy != 0 ? f.y : 1.0 - f.y);
             z += w * cz;
         }
@@ -646,12 +666,12 @@ float sample_cell_z(float2 uv) {
 
 float3 clean_air(float3 c, float2 uv, float slice_t, bool is_3d) {
     c = any(isnan(c)) || any(isinf(c)) ? 0.0 : max(c, 0.0);
-    if (level <= 0.0) return 0.0;
+    if (level <= 0.0 || !any(c > 0.0)) return 0.0;
     float3 room_rgb = max(cells[CELLS].rgb, 1e-4);
     float room = clamp(dot(room_rgb, LUMA), 0.004, 4.0);
     float open = cells[3 * CELLS + 1].a > 0.0 ? saturate(cells[3 * CELLS + 1].x) : 0.0;
     float dist_scale = 1.0;
-    if (constant <= 0.5) {
+    if (constant <= 0.5 && open < 1.0) {
         float screen_scale = lerp(is_3d ? 0.30 : 0.22, 1.0, smoothstep(1.5, 18.0, sample_cell_z(uv)));
         if (is_3d) {
             float slice_scale = lerp(0.25, 1.0, smoothstep(0.05, 0.55, slice_t));

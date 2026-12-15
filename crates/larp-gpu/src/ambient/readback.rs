@@ -41,7 +41,8 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
     let blue = (11 << 6) | (16 << 17) | (19 << 27);
     let surface = Surface::default();
 
-    for sky in [false, true] {
+    for (sky, backlit) in [(false, false), (true, false), (false, true)] {
+        eprintln!("scene sky={sky}, backlit={backlit}");
         let list = host.new_list()?;
         let cmd = &list.list;
         let (upload, ptr) = host
@@ -66,7 +67,11 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             // Same isolated 32.0 versus 0.125 spike in half floats. Alpha
             // varies independently so an accidental overwrite is visible.
             for (i, pixel) in rgba.chunks_exact_mut(2).enumerate() {
-                let value = if i == 4 * 64 + 32 { 0x5000 } else { 0x3000 };
+                let value = match i {
+                    288 | 290 => 0x5000, // Spike and distant white, both 32.
+                    289 => 0x4800,       // Distant daylight at 8.
+                    _ => 0x3000,
+                };
                 let alpha = if i % 2 == 0 { 0x3800 } else { 0x3c00 };
                 pixel.copy_from_slice(&[value | (value << 16), value | (alpha << 16)]);
             }
@@ -74,6 +79,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             // Exercise the neighbourhood search on a quarter of the frame.
             scene[..FULL / 4].fill(grey(18));
             distances.fill(0.05f32.to_bits());
+            distances[4 * 1280 + 33..=4 * 1280 + 34].fill(0);
             scene[CENTER] = grey(20); // Bright texel on flat fabric.
             scene[CENTER + 5] = grey(11);
             scene[CENTER + 8] = u32::MAX;
@@ -93,17 +99,41 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 scene[row + 61..=row + 65].fill(grey(18));
                 distances[row + 61..=row + 65].fill(0.1f32.to_bits());
             }
+            // Several stops of daylight, sky at zero depth and coloured
+            // sources seen through a window. Keep a black and a dim texel.
+            scene[CENTER + 72..CENTER + 80].copy_from_slice(&[
+                grey(14),
+                grey(18),
+                grey(20),
+                grey(20),
+                warm,
+                blue,
+                grey(10),
+                0,
+            ]);
+            distances[CENTER + 72..CENTER + 78].fill(0.0001f32.to_bits());
+            distances[CENTER + 75] = 0;
+            if backlit {
+                // A bright doorway covers 16 of 256 exposure samples.
+                for y in 225..405 {
+                    let left = y * 1280 + 160;
+                    scene[left..left + 320].fill(grey(20));
+                    distances[left..left + 320].fill(0);
+                }
+            }
             // A warm shaft crossing a dark silhouette. The second half
             // models light loss in thick fog and an unaffected bright sign.
             for i in 0..STRIP {
                 let x = i % 64;
                 air[i] = match x {
-                    0..=31 => grey(10),
+                    0 => 0,
+                    1..=31 => grey(10),
                     32..=47 => grey(12),
                     _ => warm,
                 };
                 air[i + STRIP] = match x {
-                    0..=15 => grey(10),
+                    0 => 0,
+                    1..=15 => grey(10),
                     32..=47 => grey(8),
                     _ => warm,
                 };
@@ -235,7 +265,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             // threshold because adapter clocks and queue load vary.
             let desc = D3D12_QUERY_HEAP_DESC {
                 Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
-                Count: 4,
+                Count: 8,
                 NodeMask: 0,
             };
             // SAFETY: stamps stays alive until the fence completes. The first
@@ -255,8 +285,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             change(out, read, source);
             copy(out, SCENE, true);
             change(out, source, read);
-            // Switch size and format on the same command list. The depth
-            // fixture is flat in the upper left 64x8 subrectangle.
+            // Reuse the upper left depth rectangle for a second HDR format.
             copy(&wide, FP16, false);
             change(&wide, dest, read);
             let other = surface.filter(&list, 0x29, &wide, &depth, [64, 8]).unwrap();
@@ -272,6 +301,13 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             assert!(snapshot.finish(&list));
             change(&haze, uav, source);
             copy(&haze, EDGE_DEPTH + FP16_WORDS, true);
+            // Exercise the per-cell air depth separately from the fog blend.
+            change(&haze, source, dest);
+            copy(&haze, BEFORE, false);
+            change(&haze, dest, uav);
+            assert!(after(&list, Role::Air, &haze, None));
+            change(&haze, uav, source);
+            copy(&haze, EDGE_DEPTH + FP16_WORDS + 2 * STRIP, true);
             copy(&mask, MASK, false);
             change(&mask, dest, uav);
             assert!(
@@ -310,6 +346,29 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 cmd.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 3);
                 cmd.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 2, 2, &back, 16);
             }
+            // Both colour results have already been saved. Reuse their
+            // resources to time the production lighting dispatches.
+            change(&light, source, uav);
+            change(&reflected, source, uav);
+            change(&depth, uav, dest);
+            copy(&depth, 0, false);
+            change(&depth, dest, read);
+            // SAFETY: the list and the heap stay live until fence completion.
+            unsafe {
+                cmd.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 4);
+                for _ in 0..REPEATS {
+                    assert!(after(&list, Role::Radiance, &radiance, None));
+                    assert!(after(&list, Role::Resolve, &light, Some(&depth)));
+                }
+                cmd.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 5);
+                cmd.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 6);
+                for _ in 0..REPEATS {
+                    assert!(after(&list, Role::Miss, &reflected, Some(&depth)));
+                    assert!(after(&list, Role::ScreenSpace, &reflected, None));
+                }
+                cmd.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 7);
+                cmd.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 4, 4, &back, 32);
+            }
         }
         list.close();
 
@@ -332,8 +391,11 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             if stamps.is_some()
                 && let Some(hz) = host.graphics_timestamp_frequency()
             {
-                let ticks = std::slice::from_raw_parts(mapped.cast::<u64>(), 4);
-                for (name, pair) in ["surface", "fog"].into_iter().zip(ticks.chunks_exact(2)) {
+                let ticks = std::slice::from_raw_parts(mapped.cast::<u64>(), 8);
+                for (name, pair) in ["surface", "fog", "ambient", "reflections"]
+                    .into_iter()
+                    .zip(ticks.chunks_exact(2))
+                {
                     let ms = (pair[1] - pair[0]) as f64 * 1000.0 / hz as f64 / f64::from(REPEATS);
                     eprintln!(
                         "sky={sky} 1280x720 {name} GPU mean over {REPEATS} passes: {ms:.3} ms"
@@ -341,7 +403,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 }
             }
             let end = if filtered.is_some() {
-                EDGE_DEPTH + FP16_WORDS + 2 * STRIP
+                EDGE_DEPTH + FP16_WORDS + 3 * STRIP
             } else {
                 SCENE
             };
@@ -357,6 +419,15 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             let (cleaned, rgba) = cleaned.split_at(FULL);
             let (rgba, air) = rgba.split_at(FP16_WORDS);
             let (haze, mask) = air.split_at(STRIP);
+            let (mask, scattering) = mask.split_at(STRIP);
+            assert_eq!(scattering[0], 0);
+            if sky {
+                assert_eq!(scattering[40], grey(12));
+            } else {
+                // 2 m from the camera gives a cap near 0.0044. A missing
+                // depth weight or the unscaled outdoor cap falls outside it.
+                assert!((grey(7)..grey(8)).contains(&scattering[40]));
+            }
             let blur = f32::from_bits(mask[22]);
             eprintln!(
                 "sky={sky} shaft red bits {:x} -> {:x}, diffusion 1 -> {blur}",
@@ -377,10 +448,18 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             }
             assert_eq!(rgba.len(), FP16_WORDS);
             for (i, pixel) in rgba.chunks_exact(2).enumerate() {
-                let value = if sky && i == 4 * 64 + 32 {
-                    0x5000
-                } else {
-                    0x3000
+                let value = match i {
+                    288 | 290 if sky => 0x5000,
+                    289 if sky => 0x4800,
+                    289 | 290 => {
+                        let v = pixel[0] & 0xffff;
+                        assert!((0x3c00..0x4000).contains(&v));
+                        if i == 290 {
+                            assert!(v > rgba[289 * 2] & 0xffff);
+                        }
+                        v
+                    }
+                    _ => 0x3000,
                 };
                 let alpha = if i % 2 == 0 { 0x3800 } else { 0x3c00 };
                 assert_eq!(pixel, &[value | (value << 16), value | (alpha << 16)]);
@@ -395,10 +474,31 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 cleaned[1280] & 2047
             );
             assert_eq!(p[0], if sky { grey(20) } else { grey(12) });
-            assert_eq!(p[5], grey(11));
+            if backlit {
+                assert!((grey(11) + 1..grey(12)).contains(&p[5]));
+                assert!((grey(10) + 1..grey(11)).contains(&p[78]));
+                assert_eq!(p[160], grey(12), "midtones changed");
+            } else {
+                assert_eq!(p[5], grey(11));
+                assert_eq!(p[78], grey(10));
+            }
+            assert_eq!(p[79], 0, "black level changed");
             assert_eq!(&p[8..10], &[0, 0]);
             assert_eq!(p[12], p[0], "the far window leaked across a depth edge");
-            assert_eq!(p[13], grey(20), "the far window was darkened");
+            assert_eq!(p[72], grey(14), "moderate daylight was changed");
+            assert_eq!(p[13], p[74], "window changed at a depth edge");
+            assert_eq!(p[75], p[74], "zero-depth sky left a seam");
+            assert_eq!(p[76], warm);
+            assert_eq!(p[77], blue);
+            if sky {
+                assert_eq!(p[73], grey(18));
+                assert_eq!(p[74], grey(20));
+            } else {
+                assert!(
+                    p[72] < p[73] && p[73] < p[74] && p[74] < grey(16),
+                    "lost contrast or excessive daylight through the window"
+                );
+            }
             assert_eq!(p[33], warm, "warm light was changed");
             assert_eq!(p[53], blue, "saturated blue light was changed");
             assert_eq!(p[63], cleaned[1280], "cluster repair crossed a depth edge");

@@ -16,6 +16,8 @@ Texture/resource streaming budget in MiB (default: 1600).
 Number of subrender pipeline workers (default: 6).
 .PARAMETER SkipToIIS
 Pass -skipToIIS to the title executable to skip directly to the Initial Interactive Screen.
+.PARAMETER NoXeSSFG
+Disable XeSS frame generation for this run when frame_generator is xess. Keeps upscaling and settings.ini unchanged.
 .EXAMPLE
 .\launch-gtx1660.ps1 -GameDir "D:\Games\XboxSeriesTitle" -SkipToIIS
 #>
@@ -27,7 +29,8 @@ param(
     [int]$CardBudget = 4300,
     [int]$StreamBudget = 1600,
     [int]$Workers = 6,
-    [switch]$SkipToIIS
+    [switch]$SkipToIIS,
+    [switch]$NoXeSSFG
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,6 +60,7 @@ if (Get-Process -Name 'vodka' -ErrorAction SilentlyContinue) {
     throw 'Another vodka.exe process is already running. Close it before launching again.'
 }
 
+$priorXeSSFG = $env:LARP_XESS_FG
 $saved = @{}
 foreach ($key in @(
     'LARP_CACHE_DIR', 'LARP_DATA_DIR', 'LARP_AMBIENT', 'LARP_AMBIENT_SHADE',
@@ -137,7 +141,12 @@ Write-Host ''
 
 Push-Location $root
 try {
+    if ($NoXeSSFG) {
+        $env:LARP_XESS_FG = '0'
+        Write-Host 'XeSS frame generation disabled for this run. FSR and DLSS frame generation are unaffected.'
+    }
     & $exe @runArgs
 } finally {
+    if ($NoXeSSFG) { $env:LARP_XESS_FG = $priorXeSSFG }
     Pop-Location
 }

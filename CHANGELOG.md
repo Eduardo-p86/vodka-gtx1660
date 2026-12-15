@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0-gtx1660.4] - 2026-12-15
+
+- Added a gradual brightness limit for distant white daylight viewed from indoors. Kept moderate daylight and coloured lights separate from the repair of nearby highlights.
+- Added a small shadow lift for backlit interiors and reduced the light fog can add over dark surfaces.
+- Reused per-cell fog and air calculations, rotated the eight occlusion samples together and skipped the original probe read in fully enclosed rooms. Kept the resolution, sampling counts and frame generation settings unchanged.
+- Extended hardware tests with two HDR window gradients, black and midtone checks, volumetric light and separate D3D12 timings for ambient light and reflections.
+- Added the optional `-NoXeSSFG` launcher switch to compare rendered frame rates with XeSS frame generation disabled for one run.
+
 ## [0.7.0-gtx1660.3] - 2026-12-15
 
 - Added a correction for indoor fog that restores contrast on nearby surfaces by comparing the HDR image before and after the fog blend. Limited the diffusion blur mask separately. Both controls follow `LARP_AMBIENT_AIR`.

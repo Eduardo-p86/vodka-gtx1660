@@ -1,6 +1,6 @@
 #if defined(COMPOSITE) || defined(DIFFUSION)
 // Fade out toward the exterior, including the far side of windows. The
-// minimum depth is interpolated across cells to avoid a visible tile grid.
+// depth weights from place() are interpolated to avoid a visible tile grid.
 float interior(float2 uv) {
     float4 room = cells[3 * CELLS + 1];
     float2 p = uv * float2(CX, CY) - 0.5;
@@ -11,9 +11,9 @@ float interior(float2 uv) {
     for (int k = 0; k < 4; ++k) {
         int2 step = int2(k & 1, k >> 1);
         int2 q = clamp(corner + step, int2(0, 0), int2(CX-1, CY-1));
-        float z = cells[2 * CELLS + 1 + q.y * CX + q.x].x;
+        float cell_weight = cells[2 * CELLS + 1 + q.y * CX + q.x].z;
         float2 w = lerp(1.0 - f, f, float2(step));
-        weight += w.x * w.y * (1.0 - smoothstep(12.0, 36.0, z));
+        weight += w.x * w.y * cell_weight;
     }
     return room.w > 0.0 ? weight * (1.0 - smoothstep(0.15, 0.90, room.x)) : 0.0;
 }
@@ -39,7 +39,7 @@ void composite(uint3 at : SV_DispatchThreadID) {
     float before = max(dot(prior.rgb, LUMA), 0.0);
     float added = dot(current.rgb, LUMA) - before;
     float base = max(cells[3 * CELLS + 1].z, 0.004);
-    float allowance = level * (0.22 * base + 0.10 * before);
+    float allowance = level * (0.14 * base + 0.075 * before);
     float amount = saturate(0.30 * level);
     if (added > 0.0) amount *= allowance / max(allowance + amount * added, 1e-6);
     // Alpha carries the corresponding luminance blend on this pass.
