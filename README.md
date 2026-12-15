@@ -17,7 +17,8 @@ Key modifications in this repository:
 - **`crates/larp-gpu/src/host.rs`**: Added `host_if_initialized()` and `raytracing_tier(device)` to query the active adapter's DXR tier.
 - **`crates/larp-gpu/src/rt.rs`**: Added `host_queries()`, returning `false` on GPUs below DXR Tier 1.1.
 - **`crates/larp-gpu/src/ambient.rs`**, **`draw.rs`**, **`pipeline.rs`**, **`pipeline/make.rs`**:
-  - Stabilized indoor indirect lighting and damped specular reflections (`REFLECTED = 0.45`, configurable via `LARP_AMBIENT_SPECULAR`), added temporal cell smoothing, 4-tap min-depth `place()` with sky weight cap, window/glass replacement in `reflect_light`, lower `3.5` HDR knee, and `2.5` probe ceiling to eliminate glowing eyes, blown-out wood floors, window glare, and brightness flashing.
+  - **GTX 1660 revision 1** uses the screen-derived estimate alone in enclosed rooms. It blends the original probes back in as the camera sees more sky. This removes the path that let isolated white probe values through the old brightness cap.
+  - The reflection filter now runs after both `CS_RayMiss` and `CS_ResolveScreenSpace` (including GBuffer SSR). It limits bright indoor reflections on eyes, floors and glass while preserving dim highlights. It checks the surface layer, output binding, format and half-resolution dimensions before the extra pass. Water and unknown layers are skipped.
   - Added **`Role::Air`** and **`Role::AirProbe`** (`CS_SpatialFilterAlpha`, `CS_GatherAndShadeAlpha_Fallback`, `CS_AccumulateLocalLightInscatteringVolume`, `CS_ProcessScatteringVolume`, `CS_RayMiss_Volumetrics`, `CS_ResolveVolumetrics`, `CS_TransmissionVolumetricsTemporal`) with depth-based enclosure estimation to soft-compress indoor volumetric fog and bar/club smoke relative to room radiance (`LARP_AMBIENT_AIR`, default `1.0`).
   - Optimized GPU pass occupancy (`32x18` cell grid, parallel `groupshared` tree reduction in `mean`, `8x8` Turing-warp `groupshared`-tiled `gather`, skipping neighbor depth/SSAO work when `c.z >= 400.0` so probe cleanup still runs behind transparent windows, `rsqrt`, and targeted per-resource `D3D12_RESOURCE_UAV_BARRIER`s).
 - **`crates/larp-gpu/src/shadow.rs` & `texheap.rs`** (6 GB VRAM Spill & Stutter Fix):
@@ -33,10 +34,10 @@ Key modifications in this repository:
 
 ## Quick Start (Windows x64)
 
-1. Download **`vodka-gtx1660-v0.7.0-win64.zip`** and **`SHA256SUMS.txt`** from [Releases](../../releases).
+1. Download **`vodka-gtx1660-v0.7.0-r1-win64.zip`** and **`SHA256SUMS.txt`** from [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r1-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -61,7 +62,7 @@ Key modifications in this repository:
 
 ## Início Rápido (Português BR)
 
-1. Baixe **`vodka-gtx1660-v0.7.0-win64.zip`** e **`SHA256SUMS.txt`** na aba [Releases](../../releases).
+1. Baixe **`vodka-gtx1660-v0.7.0-r1-win64.zip`** e **`SHA256SUMS.txt`** na aba [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -81,8 +82,8 @@ Key modifications in this repository:
 | Variable | Description |
 | --- | --- |
 | `LARP_RT=off` | Disables hardware ray tracing on DXR Tier 1.0 GPUs. |
-| `LARP_AMBIENT=1.35` | Controls the indirect lighting stand-in: unset uses `1.35`, `0`/`off` disables, a positive float scales it, or `constant:<level>` uses flat ambient lighting. |
-| `LARP_AMBIENT_SHADE=1.2,0.7` | Adjusts direct/ambient shading balance (`SHARE` & contrast). |
+| `LARP_AMBIENT=0.85` | Sets the indirect lighting estimate. The default is `0.85`. Use `0`/`off` to disable the fallback or `constant:<level>` for flat ambient lighting. |
+| `LARP_AMBIENT_SHADE=1.2,0.7` | Sets crease shading strength and radius in metres. |
 | `LARP_AMBIENT_AIR=1.0` | Scales indoor volumetric fog/bar smoke enclosure caps relative to room radiance (`off` disables). |
 | `LARP_AMBIENT_SPECULAR=0.45` | Scales stand-in reflection intensity (lower avoids glowing indoor eyes/floors/glass). |
 | `LARP_CARD_COPIES_MB=256` | Caps title memory copies in VRAM (`64–1024 MiB`, auto `256 MiB` on `< 6 GiB` GPUs). |
@@ -109,7 +110,17 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-cargo build --release -p larp
+set VODKA_BUILD_ID=v0.7.0-gtx1660.1-portable
+cargo build --locked --release -p larp
+```
+
+To check the actual D3D12 output on a hardware adapter, run the following in PowerShell. This test uses synthetic depth, light and reflection textures. It needs no game assets.
+
+```powershell
+$env:LARP_AMBIENT = '0.85'
+$env:LARP_AMBIENT_SHADE = '1.35,0.75'
+$env:LARP_AMBIENT_SPECULAR = '0.45'
+cargo test --locked -p larp-gpu --lib ambient -- --include-ignored --nocapture --test-threads=1
 ```
 
 The release binary is written to `target\release\vodka.exe`, and replacement shaders (including `tier10\` and `nvidia-od\`) are staged automatically to `target\shader-replace\`. For portable distribution across Intel and AMD CPUs, leave `-C target-cpu` unset.

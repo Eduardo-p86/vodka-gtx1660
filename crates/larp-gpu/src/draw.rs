@@ -5167,9 +5167,9 @@ impl State {
             return false;
         };
         let roots = self.roots_ref(true);
-        // Which surfaces the miss program's rays are of (its first root
-        // constant): only opaque ones and the alpha layer's.
-        if role == Role::Miss {
+        // Both reflection passes carry the layer in the first root constant.
+        // Keep water and unknown layers on the original path.
+        if matches!(role, Role::Miss | Role::ScreenSpace) {
             let layer = t
                 .used
                 .iter()
@@ -5178,7 +5178,7 @@ impl State {
                     Some(Root::Constants(c)) => c.first().copied(),
                     _ => None,
                 });
-            if !matches!(layer, Some(crate::ambient::MISS_OPAQUE | crate::ambient::MISS_ALPHA)) {
+            if !crate::ambient::reflection_layer(layer) {
                 return false;
             }
         }
@@ -5252,6 +5252,26 @@ impl State {
             }
             return any;
         }
+        if role == Role::ScreenSpace {
+            use crate::ambient::{SCREEN_LIGHT, screen_target};
+            let bound = t.used.iter().any(|u| {
+                u.kind == ResourceType::Uav && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == SCREEN_LIGHT
+            });
+            let Some((image, of)) = bound.then(|| entry(SCREEN_LIGHT)).flatten().filter(|(_, d)| screen_target(d)) else {
+                once!(?role, program = %p.name, "no screen-space reflection output at the expected UAV");
+                return false;
+            };
+            // Match the half-resolution reflection buffer against a depth
+            // plane the program actually reads. The post-pass needs only RGB.
+            let matches_depth = |d: &D3D12_RESOURCE_DESC| {
+                crate::ambient::depth_read(d.Format).is_some() && crate::ambient::reflection_size(&of, d)
+            };
+            if find(ResourceType::Srv, DEPTH, &matches_depth).is_none() {
+                once!(?role, program = %p.name, "no matching full-size depth for screen-space reflections");
+                return false;
+            }
+            return crate::ambient::after(list, role, &image, None);
+        }
         let (image, of) = match role {
             Role::Resolve => {
                 let Some(found) = find(ResourceType::Uav, LIGHT, &|d| d.Format == LIGHT_FORMAT) else {
@@ -5274,10 +5294,10 @@ impl State {
                 };
                 found
             }
-            Role::Air | Role::AirProbe => unreachable!("handled above"),
+            Role::ScreenSpace | Role::Air | Role::AirProbe => unreachable!("handled above"),
         };
         let depth = match role {
-            Role::Radiance | Role::Air | Role::AirProbe => None,
+            Role::Radiance | Role::ScreenSpace | Role::Air | Role::AirProbe => None,
             Role::Resolve => {
                 let fits = |d: &D3D12_RESOURCE_DESC| {
                     crate::ambient::depth_read(d.Format).is_some() && (d.Width, d.Height) == (of.Width, of.Height)
@@ -5298,8 +5318,7 @@ impl State {
                     matches!(
                         crate::ambient::depth_read(d.Format),
                         Some(DXGI_FORMAT_R32_FLOAT | DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS)
-                    ) && d.Width.abs_diff(of.Width * 2) <= 1
-                        && u64::from(d.Height).abs_diff(u64::from(of.Height) * 2) <= 1
+                    ) && crate::ambient::reflection_size(&of, d)
                 };
                 // In cutscenes the program's own places hold no depth of the
                 // picture; it is still in the frame's table, at a place this
@@ -8400,11 +8419,11 @@ impl State {
         } else {
             inc_drawn();
         }
-        // The stand-in for reflections and volumetric air after indirect ray-miss programs
-        // (`crate::ambient`, `Role::Miss | Role::Air | Role::AirProbe`).
+        // Ray misses, the subsequent screen-space resolve and volumetric air
+        // can all run through ExecuteIndirect.
         if kind == DISPATCH
-            && let Some(role @ (crate::ambient::Role::Miss | crate::ambient::Role::Air | crate::ambient::Role::AirProbe)) =
-                p.stages.first().and_then(|s| s.shader.ambient)
+            && let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
+            && matches!(role, crate::ambient::Role::Miss | crate::ambient::Role::ScreenSpace | crate::ambient::Role::Air | crate::ambient::Role::AirProbe)
             && crate::ambient::on()
             && self.ambient(list, p, role)
         {

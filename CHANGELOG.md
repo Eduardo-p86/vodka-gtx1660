@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0-gtx1660.1] - 2026-12-14
+
+- Removed isolated white values from the diffuse probe blend in enclosed rooms. The default indirect light scale is now `0.85`. Explicit overrides still work.
+- Added a highlight filter after both screen-space reflection resolves, including indirect dispatches. It uses the room's radiance to limit bright spikes that can overwrite the earlier ray-miss result.
+- Added layer, format and resolution checks and a D3D12 readback test for indoor and open-sky lighting. The shader translator and cache keys are unchanged.
+
 ## [0.7.0-gtx1660] - 2026-12-14
 
 ### DXR Tier 1.0 / GTX 1660 Lighting, Indoor Fog, VRAM & FPS Fixes

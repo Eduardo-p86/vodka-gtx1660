@@ -6,8 +6,8 @@
 //! (`CS_ScreenProbes_TemporalResolve_*`) then leaves the sky's light
 //! outdoors, nothing indoors (walls are black where no lamp or sun reaches)
 //! and, in blocks of the picture's tiles, what the probes' memory held. Right
-//! after that program the light is raised to an estimate and bounded by a
-//! multiple of it.
+//! after that program we use the estimate indoors. As more sky becomes
+//! visible we blend back in the title's light, bounded by the estimate.
 //!
 //! Ported from Victory (crates/victory-gpu/src/ambient.rs, the GTX 1660
 //! fork's diffuse part, GPL-3.0-or-later). That a stand-in can be put there,
@@ -29,7 +29,9 @@
 //! (indoors 10 to 30 times the room's: floors, eyes and glass shine). Right
 //! after that program the same estimate, taken along the reflected direction
 //! and damped by [`REFLECTED`], is put in its place ([`Role::Miss`]); the
-//! screen-space resolve that comes next still writes what it found over it.
+//! screen-space resolve that comes next writes what it found over it.
+//! After that write, `Role::ScreenSpace` rolls off indoor highlights without
+//! replacing the screen-space detail or changing open-sky reflections.
 //!
 //! Volumetric fog and bar/club smoke (`CS_SpatialFilterAlpha`,
 //! `CS_GatherAndShadeAlpha_Fallback`, `CS_AccumulateLocalLightInscatteringVolume`,
@@ -67,6 +69,8 @@ pub(crate) enum Role {
     /// Gives the reflection rays that found nothing the sky's light
     /// (`CS_RayMiss`, not `CS_RayMiss_Volumetrics` nor the screen probes').
     Miss,
+    /// The later screen-space reflection resolve, including its GBuffer variant.
+    ScreenSpace,
     /// Volumetric fog / air light accumulation (`CS_AccumulateLocalLightInscatteringVolume`,
     /// `CS_ProcessScatteringVolume`, `CS_RayMiss_Volumetrics`, `CS_ResolveVolumetrics`,
     /// `CS_TransmissionVolumetricsTemporal`): soft-compressed indoors so unoccluded sky
@@ -84,8 +88,10 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::Resolve)
     } else if has(b"CS_CacheScreenSpaceRadiance") {
         Some(Role::Radiance)
-    } else if is_miss(container) {
+    } else if variant(container, b"CS_RayMiss_") {
         Some(Role::Miss)
+    } else if variant(container, b"CS_ResolveScreenSpace_") || variant(container, b"CS_ResolveScreenSpace_GBufferSSR_") {
+        Some(Role::ScreenSpace)
     } else if has(b"CS_SpatialFilterAlpha") || has(b"CS_GatherAndShadeAlpha_Fallback") {
         Some(Role::AirProbe)
     } else if has(b"CS_AccumulateLocalLightInscatteringVolume")
@@ -100,11 +106,11 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
     }
 }
 
-/// `CS_RayMiss_` and the eight hex digits of a variant's hash.
-fn is_miss(container: &[u8]) -> bool {
-    const NAME: &[u8] = b"CS_RayMiss_";
-    container.windows(NAME.len() + 9).any(|w| {
-        w.starts_with(NAME) && w[NAME.len()..NAME.len() + 8].iter().all(u8::is_ascii_hexdigit) && w[NAME.len() + 8] == b'_'
+/// Match a complete variant name before its eight-digit hash. In particular,
+/// a volumetric miss or a water-specific resolve is a different program.
+fn variant(container: &[u8], name: &[u8]) -> bool {
+    container.windows(name.len() + 9).any(|w| {
+        w.strip_prefix(name).is_some_and(|suffix| suffix[8] == b'_' && suffix[..8].iter().all(u8::is_ascii_hexdigit))
     })
 }
 
@@ -123,10 +129,32 @@ pub(crate) const RADIANCE_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R11G11B10_FLOAT;
 /// size).
 pub(crate) const MISS_LIGHT: (u8, u32) = (1, 104);
 pub(crate) const MISS_DEPTH: (u8, u32) = (0, 1000);
+/// Both CS_ResolveScreenSpace variants have a single output at this slot.
+pub(crate) const SCREEN_LIGHT: (u8, u32) = (1, 128);
 /// The miss program's first root constant: which surfaces its rays are of.
 /// Water's are left as they are (the depth there is of what lies under it).
 pub(crate) const MISS_OPAQUE: u32 = 0;
 pub(crate) const MISS_ALPHA: u32 = 1;
+
+pub(crate) fn reflection_layer(layer: Option<u32>) -> bool {
+    matches!(layer, Some(MISS_OPAQUE | MISS_ALPHA))
+}
+
+pub(crate) fn reflection_size(image: &D3D12_RESOURCE_DESC, depth: &D3D12_RESOURCE_DESC) -> bool {
+    depth.Width.abs_diff(image.Width * 2) <= 1
+        && u64::from(depth.Height).abs_diff(u64::from(image.Height) * 2) <= 1
+}
+
+/// The only target eligible for the post-resolve highlight pass. Never
+/// search for a substitute UAV in another table if this one is absent.
+pub(crate) fn screen_target(d: &D3D12_RESOURCE_DESC) -> bool {
+    d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && d.DepthOrArraySize == 1
+        && d.SampleDesc.Count == 1
+        && d.MipLevels == 1
+        && d.Format == RADIANCE_FORMAT
+        && d.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+}
 /// The share of the estimate reflections take by default (damped from 1.0 so
 /// indoor eyes, wooden floors, and window glass do not glow white-blue).
 const REFLECTED: f32 = 0.45;
@@ -144,7 +172,7 @@ fn reflected_level() -> f32 {
 
 /// The share of the estimate with `LARP_AMBIENT` unset: Victory's GTX 1660
 /// preset (4 and 2.5 too bright).
-const SHARE: f32 = 1.35;
+const SHARE: f32 = 0.85;
 /// Default indoor volumetric fog preset scale (`LARP_AMBIENT_AIR`).
 const AIR_CAP: f32 = 1.0;
 
@@ -320,17 +348,19 @@ void place(uint3 at : SV_DispatchThreadID) {
     }
     cells[CELLS + 1 + at.y * CX + at.x] = float4(p, w);
 }
-groupshared float2 s_sky[64];
+groupshared float3 s_sky[64];
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
 void enclosure(uint gi : SV_GroupIndex) {
-    float2 acc = 0;
+    float3 acc = 0;
     for (uint i = gi; i < CELLS; i += 64) {
         uint cy = i / CX;
         float2 zz = cells[2 * CELLS + 1 + i].xy;
         float wgt = cy < (CY / 2) ? 1.5 : 0.5;
         float sky = smoothstep(80.0, 180.0, zz.y) * smoothstep(15.0, 45.0, zz.x);
-        acc += float2(sky * wgt, wgt);
+        // Average in sqrt space so a window in a dark room does not set
+        // the highlight limit for every other surface in the room.
+        acc += float3(sky * wgt, wgt, sqrt(max(dot(cells[i].rgb, LUMA), 0.0)));
     }
     s_sky[gi] = acc;
     GroupMemoryBarrierWithGroupSync();
@@ -345,7 +375,8 @@ void enclosure(uint gi : SV_GroupIndex) {
         float4 was = cells[3 * CELLS + 1];
         float rate = now > was.x ? 0.18 : 0.06;
         float open = was.a > 0.0 ? lerp(was.x, now, rate) : now;
-        cells[3 * CELLS + 1] = float4(open, share, 0.0, 1.0);
+        float root_mean = s_sky[0].z / CELLS;
+        cells[3 * CELLS + 1] = float4(open, share, root_mean * root_mean, 1.0);
     }
 }
 #endif
@@ -396,8 +427,39 @@ void gather(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 }
 #endif
 
-#ifdef REFLECT
+// The diffuse and reflection passes share the depth-based enclosure estimate.
+// Keep the outdoor path until the first valid estimate has been written.
+float outdoor_share() {
+    float4 state = cells[3 * CELLS + 1];
+    return state.a > 0.0 ? saturate(state.x) : 1.0;
+}
+
+#if defined(REFLECT) || defined(SCREEN)
 RWTexture2D<float3> reflected : register(u0);
+// A continuous shoulder above the local exposure. No neighbourhood reads:
+// an in-place UAV pass must never read a pixel another thread might change.
+float3 indoor_highlights(float3 rgb) {
+    if (any(isnan(rgb)) || any(isinf(rgb))) return 0.0;
+    float indoor = 1.0 - outdoor_share();
+    float knee = max(cells[3 * CELLS + 1].z, 0.004);
+    float y = dot(rgb, LUMA);
+    if (y <= knee || indoor <= 0.0) return rgb;
+    float excess = y - knee;
+    float limited = knee + excess * knee / (knee + indoor * excess);
+    return rgb * (limited / y);
+}
+#endif
+
+#ifdef SCREEN
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void screen(uint3 at : SV_DispatchThreadID) {
+    if (at.x >= width || at.y >= height) return;
+    reflected[at.xy] = indoor_highlights(reflected[at.xy]);
+}
+#endif
+
+#ifdef REFLECT
 // Each texel of the reflections' image (half the picture's size): the light
 // the points around send along the reflected direction, as `raise` takes it
 // along the normal; `level` is the share.
@@ -414,7 +476,7 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
     // so CS_RayMiss sky-blue output does not glow on glass panes.
     if (c.z >= 999.0) {
         float3 glass = max(cells[CELLS].rgb * level * 0.5, 0.0);
-        reflected[at.xy] = any(isnan(glass)) || any(isinf(glass)) ? 0.0 : glass;
+        reflected[at.xy] = indoor_highlights(glass);
         return;
     }
     float3 l = seen(p + int2(-1, 0), size), r = seen(p + int2(1, 0), size);
@@ -451,7 +513,7 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
     float max_refl = room_luma * 1.5;
     float fl = dot(found, LUMA);
     if (fl > max_refl) found *= max_refl / max(fl, 1e-6);
-    reflected[at.xy] = any(isnan(found)) || any(isinf(found)) ? 0.0 : max(found, 0.0);
+    reflected[at.xy] = indoor_highlights(max(found, 0.0));
 }
 #endif
 
@@ -509,7 +571,8 @@ void raise(uint3 at : SV_DispatchThreadID) {
     }
     // Between the four points around, those at its own depth first; which
     // four is dithered a little.
-    float2 g = (float2(p) + 0.5) / size * float2(PX, PY) - 0.5 + (noise - 0.5) * 0.5;
+    float outside = outdoor_share();
+    float2 g = (float2(p) + 0.5) / size * float2(PX, PY) - 0.5 + (noise - 0.5) * 0.5 * outside;
     int2 g0 = int2(floor(g));
     float2 f = g - float2(g0);
     float4 sr = 0, sg = 0, sb = 0;
@@ -541,7 +604,10 @@ void raise(uint3 at : SV_DispatchThreadID) {
     float top = max(dot(found, LUMA) * most, 1e-6);
     float has = dot(was, LUMA);
     was *= min(1.0, top / max(has, 1e-6));
-    light[p] = pack(max(was, found));
+    // A cap alone still passed randomly bright probe texels (up to 2.5x)
+    // through the per-channel max. In a closed room there is no sky term
+    // to recover from that buffer, so use only the continuous estimate.
+    light[p] = pack(lerp(found, max(was, found), outside));
 }
 #endif
 
@@ -679,6 +745,7 @@ struct Pass {
     gather: ID3D12PipelineState,
     raise: ID3D12PipelineState,
     reflect: ID3D12PipelineState,
+    screen: ID3D12PipelineState,
     air3: ID3D12PipelineState,
     air4: ID3D12PipelineState,
     air2_3: ID3D12PipelineState,
@@ -720,6 +787,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let gather = pipeline("GATHER", s!("gather"))?;
     let raise = pipeline("RAISE", s!("raise"))?;
     let reflect = pipeline("REFLECT", s!("reflect_light"))?;
+    let screen = pipeline("SCREEN", s!("screen"))?;
     let air3 = pipeline("AIR3", s!("air3"))?;
     let air4 = pipeline("AIR4", s!("air4"))?;
     let air2_3 = pipeline("AIR2_3", s!("air2_3"))?;
@@ -747,6 +815,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         gather,
         raise,
         reflect,
+        screen,
         air3,
         air4,
         air2_3,
@@ -807,7 +876,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     let (level, constant) = match (set(), role) {
         (Set::Off, _) => return false,
         // Volumetric fog capping uses room radiance from KEEP.
-        (Set::Constant(_), Role::Miss | Role::Radiance | Role::Air | Role::AirProbe) => return false,
+        (Set::Constant(_), Role::Miss | Role::ScreenSpace | Role::Radiance | Role::Air | Role::AirProbe) => return false,
         (_, Role::Air) => match air_cap() {
             Some(scale) => (0.16 * scale, 0.0f32),
             None => return false,
@@ -816,30 +885,31 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
             Some(scale) => (0.30 * scale, 1.0f32),
             None => return false,
         },
-        (Set::Estimate(_), Role::Miss) => (reflected_level(), 0.0f32),
+        (Set::Estimate(_), Role::Miss | Role::ScreenSpace) => (reflected_level(), 0.0f32),
         (Set::Estimate(level), _) => (level, 0.0f32),
         (Set::Constant(level), _) => (0.0, level),
     };
-    // The estimate and volumetric air cap need a frame's light kept first,
-    // and Air/AirProbe also need place/enclosure populated by Resolve.
-    if role != Role::Radiance && (matches!(role, Role::Air | Role::AirProbe) || constant == 0.0) && !KEPT.load(Ordering::Relaxed) {
+    // The estimate needs a frame's light first. The screen and air passes
+    // also need place/enclosure populated by Resolve.
+    let needs_enclosure = matches!(role, Role::ScreenSpace | Role::Air | Role::AirProbe);
+    if role != Role::Radiance && (needs_enclosure || constant == 0.0) && !KEPT.load(Ordering::Relaxed) {
         return false;
     }
-    if matches!(role, Role::Air | Role::AirProbe) && !GATHERED.load(Ordering::Relaxed) {
+    if needs_enclosure && !GATHERED.load(Ordering::Relaxed) {
         return false;
     }
     // SAFETY: live resources.
     let (of, seen) = unsafe { (image.GetDesc(), depth.map(|d| d.GetDesc())) };
     let is_3d = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
     let depth_format = match (role, &seen) {
-        (Role::Radiance | Role::Air | Role::AirProbe, _) => None,
+        (Role::Radiance | Role::ScreenSpace | Role::Air | Role::AirProbe, _) => None,
         (_, Some(d)) => match depth_read(d.Format) {
             Some(f) => Some(f),
             None => return false,
         },
         (_, None) => return false,
     };
-    static SAID: Mutex<[u32; 5]> = Mutex::new([0; 5]);
+    static SAID: Mutex<[u32; 6]> = Mutex::new([0; 6]);
     {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
         let said = &mut said[role as usize];
@@ -957,6 +1027,9 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
                 }
                 run(&pass.reflect, of.Width.div_ceil(8) as u32, of.Height.div_ceil(8), 1, image);
             }
+            Role::ScreenSpace => {
+                run(&pass.screen, of.Width.div_ceil(8) as u32, of.Height.div_ceil(8), 1, image);
+            }
             Role::Air | Role::AirProbe => {
                 if is_3d {
                     let pso = if of.Format == RADIANCE_FORMAT { &pass.air3 } else { &pass.air4 };
@@ -978,12 +1051,15 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
 }
 
 #[cfg(test)]
+mod readback;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn settings() {
-        assert_eq!(parse(None), Set::Estimate(SHARE));
+        assert_eq!(parse(None), Set::Estimate(0.85));
         assert_eq!(parse(Some("")), Set::Off);
         assert_eq!(parse(Some("off")), Set::Off);
         assert_eq!(parse(Some("0")), Set::Off);
@@ -1027,6 +1103,11 @@ mod tests {
         assert_eq!(role(b"..CS_CacheScreenSpaceRadiance_eed2fc35.."), Some(Role::Radiance));
         assert_eq!(role(b"CS_TemporalResolve"), None);
         assert_eq!(role(b"..CS_RayMiss_de6b91a6_Wrapped.."), Some(Role::Miss));
+        assert_eq!(role(b"CS_ResolveScreenSpace_ed816b5d_Wrapped"), Some(Role::ScreenSpace));
+        assert_eq!(role(b"CS_ResolveScreenSpace_GBufferSSR_ed816b5d_Wrapped"), Some(Role::ScreenSpace));
+        assert_eq!(role(b"CS_ResolveScreenSpace_Water_ed816b5d_Wrapped"), None);
+        assert_eq!(role(b"CS_ResolveScreenSpace_zzz16b5d_Wrapped"), None);
+        assert_eq!(role(b"CS_RayPrePass_Opaque_SSR_a80bdf75_Wrapped"), None);
         assert_eq!(role(b"..CS_SpatialFilterAlpha_08e7839f_Wrapped.."), Some(Role::AirProbe));
         assert_eq!(role(b"..CS_GatherAndShadeAlpha_Fallback_2ac320bb_Wrapped.."), Some(Role::AirProbe));
         assert_eq!(role(b"..CS_RayMiss_Volumetrics_3c5d8c00_Wrapped.."), Some(Role::Air));
@@ -1039,6 +1120,30 @@ mod tests {
         assert_eq!(role(b"..CS_TransmissionVolumetricsTemporal_VolumePortalsOnly_f782a03c_Wrapped.."), Some(Role::Air));
         assert_eq!(role(b"..CS_TransmissionVolumetricsSubmergedTemporal_112a46ae_Wrapped.."), None);
         assert_eq!(role(b"..CS_ScreenProbe_RayMiss_80a88544_Wrapped.."), None);
+    }
+
+    #[test]
+    fn only_half_size_opaque_and_alpha_reflections_are_eligible() {
+        assert!(reflection_layer(Some(0)) && reflection_layer(Some(1)));
+        assert!(!reflection_layer(Some(2)) && !reflection_layer(None));
+        let image = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Format: RADIANCE_FORMAT,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            Width: 640,
+            Height: 360,
+            MipLevels: 1,
+            DepthOrArraySize: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        assert!(screen_target(&image));
+        assert!(!screen_target(&D3D12_RESOURCE_DESC { Format: LIGHT_FORMAT, ..image }));
+        assert!(!screen_target(&D3D12_RESOURCE_DESC { DepthOrArraySize: 2, ..image }));
+        assert!(!screen_target(&D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_NONE, ..image }));
+        assert!(reflection_size(&image, &D3D12_RESOURCE_DESC { Width: 1280, Height: 720, ..image }));
+        assert!(reflection_size(&image, &D3D12_RESOURCE_DESC { Width: 1279, Height: 721, ..image }));
+        assert!(!reflection_size(&image, &image));
     }
 
     #[test]
@@ -1061,6 +1166,7 @@ mod tests {
             ("GATHER", s!("gather")),
             ("RAISE", s!("raise")),
             ("REFLECT", s!("reflect_light")),
+            ("SCREEN", s!("screen")),
             ("AIR3", s!("air3")),
             ("AIR4", s!("air4")),
             ("AIR2_3", s!("air2_3")),
