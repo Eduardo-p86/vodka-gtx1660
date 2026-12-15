@@ -59,6 +59,9 @@ use windows::core::s;
 
 use crate::host::{HostList, host};
 
+mod surface;
+pub(crate) use surface::Surface;
+
 /// Programs of the title the stand-in follows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Role {
@@ -732,9 +735,10 @@ void air2_4(uint3 at : SV_DispatchThreadID) {
 const CELLS: u64 = 32 * 18;
 const CELL_BYTES: u64 = (3 * CELLS + 2) * 16;
 const POINT_BYTES: u64 = 160 * 90 * 48;
-/// View pairs (depth, image) the pass cycles through in its heap: far more
-/// than the dispatches of the frames in flight.
-const PAIRS: u32 = 512;
+/// Each dispatch gets a table of three slots. The pre-upscale pass needs
+/// colour, depth and output. The earlier passes use only the first two.
+const TABLE_COUNT: u32 = 512;
+const TABLE_SIZE: u32 = 3;
 
 struct Pass {
     root: ID3D12RootSignature,
@@ -798,7 +802,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let (views, cpu, gpu, step) = unsafe {
         let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
             Type: kind,
-            NumDescriptors: 2 * PAIRS,
+            NumDescriptors: TABLE_SIZE * TABLE_COUNT,
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
             NodeMask: 0,
         })?;
@@ -839,6 +843,14 @@ fn pass() -> Option<&'static Pass> {
             .ok()
     })
     .as_ref()
+}
+
+impl Pass {
+    fn table(&self) -> (impl Fn(u32) -> D3D12_CPU_DESCRIPTOR_HANDLE + '_, D3D12_GPU_DESCRIPTOR_HANDLE) {
+        let slot = (self.next.fetch_add(1, Ordering::Relaxed) % TABLE_COUNT) * TABLE_SIZE;
+        let cpu = move |i| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.cpu + ((slot + i) * self.step) as usize };
+        (cpu, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: self.gpu + u64::from(slot * self.step) })
+    }
 }
 
 fn uav_barrier(list: &ID3D12GraphicsCommandList, resource: &ID3D12Resource) {
@@ -930,9 +942,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     let Some(host) = host() else {
         return false;
     };
-    let pair = pass.next.fetch_add(1, Ordering::Relaxed) % PAIRS;
-    let cpu = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((2 * pair + i) * pass.step) as usize };
-    let table = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(2 * pair * pass.step) };
+    let (cpu, table) = pass.table();
     let depth_view = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: depth_format.unwrap_or(DXGI_FORMAT_R32_FLOAT),
         ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -1012,6 +1022,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
                     run(&pass.place, 4, 5, 1, &pass.cells);
                     run(&pass.enclosure, 1, 1, 1, &pass.cells);
                     run(&pass.gather, 20, 12, 1, &pass.points);
+                    surface::note_resolve();
                     GATHERED.store(true, Ordering::Relaxed);
                 }
                 run(&pass.raise, of.Width.div_ceil(8) as u32, of.Height.div_ceil(8), 1, image);

@@ -14,6 +14,7 @@ GPUs below DXR Tier 1.1 (such as GTX 1660 6 GB) lack `D3D12_RAYTRACING_TIER_1_1`
 
 Key modifications in this repository:
 
+- **GTX 1660 revision 2** filters the HDR scene before XeSS or FSR builds its frame history. It checks nearby pixels at similar depths to remove isolated white specks on surfaces such as bedding and door frames. A separate brightness limit softens large cool-white patches indoors. The filter skips distant views and fades out as more sky becomes visible. It requires ambient estimation, HDR and inverted depth. Native rendering without XeSS or FSR retains revision 1's lighting changes.
 - **`crates/larp-gpu/src/host.rs`**: Added `host_if_initialized()` and `raytracing_tier(device)` to query the active adapter's DXR tier.
 - **`crates/larp-gpu/src/rt.rs`**: Added `host_queries()`, returning `false` on GPUs below DXR Tier 1.1.
 - **`crates/larp-gpu/src/ambient.rs`**, **`draw.rs`**, **`pipeline.rs`**, **`pipeline/make.rs`**:
@@ -34,10 +35,12 @@ Key modifications in this repository:
 
 ## Quick Start (Windows x64)
 
-1. Download **`vodka-gtx1660-v0.7.0-r1-win64.zip`** and **`SHA256SUMS.txt`** from [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
+**Upgrading from R1** — Close VODKA, back up `vodka.exe` and replace just that file from the R2 ZIP. Keep the existing launcher, settings and shaders.
+
+1. Download **`vodka-gtx1660-v0.7.0-r2-win64.zip`** and **`SHA256SUMS.txt`** from [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r1-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r2-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -62,7 +65,9 @@ Key modifications in this repository:
 
 ## Início Rápido (Português BR)
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r1-win64.zip`** e **`SHA256SUMS.txt`** na aba [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
+**Para atualizar da R1** — Feche o VODKA, guarde uma cópia do `vodka.exe` atual e substitua apenas esse arquivo pelo do ZIP da R2. Continue usando o mesmo `launch-gtx1660.ps1`. A R2 filtra os pontos brancos em superfícies próximas antes do XeSS ou FSR. Para conferir se o filtro foi ativado, procure `indoor surface filter before upscaling` no log durante uma partida.
+
+1. Baixe **`vodka-gtx1660-v0.7.0-r2-win64.zip`** e **`SHA256SUMS.txt`** na aba [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -110,11 +115,11 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.1-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.2-portable
 cargo build --locked --release -p larp
 ```
 
-To check the actual D3D12 output on a hardware adapter, run the following in PowerShell. This test uses synthetic depth, light and reflection textures. It needs no game assets.
+To check the actual D3D12 output on a hardware adapter, run the following in PowerShell. This test uses synthetic depth, light and reflection textures. It needs no game assets. On the ambient fallback path it also checks two HDR formats and reports the GPU time for the surface filter alone. Each timing averages 16 passes at 1280×720, with one quarter of the synthetic image brightly lit. Frame rate in the game depends on the rest of the rendering workload.
 
 ```powershell
 $env:LARP_AMBIENT = '0.85'

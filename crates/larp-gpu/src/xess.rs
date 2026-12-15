@@ -328,6 +328,7 @@ fn preset(ratio: f32) -> (i32, &'static str) {
 /// with it has run (each holds a share).
 struct Runtime {
     handle: Handle,
+    surface: crate::ambient::Surface,
     /// What the context runs with, once initialised: its init flags, and
     /// the last velocity scale and exposure multiplier set.
     state: Mutex<State>,
@@ -424,7 +425,7 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     }
     // SAFETY: the context just made; a callback that lives for the program.
     unsafe { (api.logging)(handle, 2, Some(log)) };
-    let runtime = Arc::new(Runtime { handle, state: Mutex::new(State::default()) });
+    let runtime = Arc::new(Runtime { handle, state: Mutex::new(State::default()), surface: Default::default() });
     CREATED.fetch_add(1, Relaxed);
     // The pipelines for the flags the first dispatch most likely asks (no
     // exposure texture where the title asks for auto exposure), built
@@ -609,8 +610,9 @@ pub(crate) fn dispatch(
     } else {
         std::ptr::null_mut()
     };
+    let filtered = runtime.surface.filter(list, ctx.flags, color, depth, d.render);
     let params = ExecuteParams {
-        color: color.as_raw(),
+        color: filtered.as_ref().unwrap_or(color).as_raw(),
         velocity: vectors.as_raw(),
         depth: depth.as_raw(),
         exposure_scale: exposure_texture,

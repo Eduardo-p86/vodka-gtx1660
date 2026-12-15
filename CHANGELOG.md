@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0-gtx1660.2] - 2026-12-14
+
+- Added a depth-aware HDR filter before XeSS and FSR to suppress bright specks on nearby indoor surfaces and soften excessive white highlights on fabrics and door frames.
+- Kept the original scene texture intact. The filter uses a separate texture and falls back to the original input if the format, depth or room lighting is unavailable.
+- Extended the D3D12 readback test to cover a distant window behind a bright edge, fabric highlights, warm light, open sky and alpha preservation in a second HDR format.
+
 ## [0.7.0-gtx1660.1] - 2026-12-14
 
 - Removed isolated white values from the diffuse probe blend in enclosed rooms. The default indirect light scale is now `0.85`. Explicit overrides still work.

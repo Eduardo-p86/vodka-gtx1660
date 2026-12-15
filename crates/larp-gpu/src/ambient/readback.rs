@@ -25,7 +25,15 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
     let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     const FULL: usize = 1280 * 720;
     const HALF: usize = FULL / 4;
-    const SIZE: u64 = ((2 * FULL + 2 * HALF) * 4) as u64;
+    const SCENE: usize = 2 * FULL + 2 * HALF;
+    const EDGE_DEPTH: usize = SCENE + FULL;
+    const FP16: usize = EDGE_DEPTH + FULL;
+    const FP16_WORDS: usize = 64 * 8 * 2;
+    const SIZE: u64 = ((FP16 + FP16_WORDS) * 4) as u64;
+    const REPEATS: u32 = 16;
+    const CENTER: usize = FULL / 2 + 640;
+    let warm = (19 << 6) | (17 << 17) | (15 << 27);
+    let surface = Surface::default();
 
     for sky in [false, true] {
         let list = host.new_list()?;
@@ -42,9 +50,35 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 *probe = if i % 2 == 0 { 0 } else { u32::MAX };
             }
             pixels[2 * FULL..2 * FULL + HALF].fill(grey(12)); // Room radiance 0.125
-            for chunk in pixels[2 * FULL + HALF..].chunks_exact_mut(4) {
+            for chunk in pixels[2 * FULL + HALF..SCENE].chunks_exact_mut(4) {
                 // A dim reflection, a severe spike, infinity, and NaN.
                 chunk.copy_from_slice(&[grey(11), grey(20), grey(31), u32::MAX]);
+            }
+            let (scene, distances) = pixels[SCENE..].split_at_mut(FULL);
+            let (distances, rgba) = distances.split_at_mut(FULL);
+            // Same isolated 32.0 versus 0.125 spike in half floats. Alpha
+            // varies independently so an accidental overwrite is visible.
+            for (i, pixel) in rgba.chunks_exact_mut(2).enumerate() {
+                let value = if i == 4 * 64 + 32 { 0x5000 } else { 0x3000 };
+                let alpha = if i % 2 == 0 { 0x3800 } else { 0x3c00 };
+                pixel.copy_from_slice(&[value | (value << 16), value | (alpha << 16)]);
+            }
+            scene.fill(grey(12));
+            // Exercise the neighbourhood search on a quarter of the frame.
+            scene[..FULL / 4].fill(grey(18));
+            distances.fill(0.05f32.to_bits());
+            scene[CENTER] = grey(20); // Bright texel on flat fabric.
+            scene[CENTER + 5] = grey(11);
+            scene[CENTER + 8] = u32::MAX;
+            scene[CENTER + 9] = grey(31);
+            // Bright edge beside a far window. Without depth rejection the
+            // window's pixels appear to support the isolated foreground spike.
+            scene[CENTER + 12] = grey(20);
+            for row in [CENTER - 1280, CENTER, CENTER + 1280] {
+                distances[row + 13] = 0.0001f32.to_bits();
+                scene[row + 13] = grey(20);
+                scene[row + 21..=row + 25].fill(grey(18));
+                scene[row + 31..=row + 35].fill(warm);
             }
             ptr.add(SIZE as usize).write_bytes(0, CELL_BYTES as usize);
             upload.Unmap(0, None);
@@ -90,14 +124,21 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
         let light = texture(LIGHT_FORMAT, 1280, 720, dest)?;
         let radiance = texture(RADIANCE_FORMAT, 640, 360, dest)?;
         let reflected = texture(RADIANCE_FORMAT, 640, 360, uav)?;
+        let scene = texture(RADIANCE_FORMAT, 1280, 720, dest)?;
+        let wide = texture(DXGI_FORMAT_R16G16B16A16_FLOAT, 64, 8, dest)?;
 
-        // All images are single-plane 32-bit texels with 256-byte aligned rows.
+        // All images are single-plane with 256-byte aligned rows.
         let copy = |image: &ID3D12Resource, offset: usize, to_cpu: bool| {
             let buffer = if to_cpu { &back } else { &upload };
             // SAFETY: locations borrow the live resources through the copy. Both
-            // buffers have space for two full-size and two half-size images.
+            // buffers have space for all of the fixtures above.
             unsafe {
                 let d = image.GetDesc();
+                let bytes = if d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+                    8
+                } else {
+                    4
+                };
                 let tex = D3D12_TEXTURE_COPY_LOCATION {
                     pResource: std::mem::transmute_copy(image),
                     Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
@@ -112,7 +153,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                         Width: d.Width as u32,
                         Height: d.Height,
                         Depth: 1,
-                        RowPitch: d.Width as u32 * 4,
+                        RowPitch: d.Width as u32 * bytes,
                     },
                 };
                 let buf = D3D12_TEXTURE_COPY_LOCATION {
@@ -150,10 +191,52 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
         assert!(after(&list, Role::ScreenSpace, &reflected, None));
         change(&reflected, uav, source);
         copy(&reflected, 2 * FULL + HALF, true);
+        copy(&scene, SCENE, false);
+        change(&scene, dest, read);
+        change(&depth, read, dest);
+        copy(&depth, EDGE_DEPTH, false);
+        change(&depth, dest, read);
+        let filtered = surface.filter(&list, 0x29, &scene, &depth, [1280, 720]);
+        assert_eq!(filtered.is_some(), on());
+        let mut stamps: Option<ID3D12QueryHeap> = None;
+        if let Some(out) = filtered.as_ref() {
+            // Report the isolated GPU cost after warm-up. There is no time
+            // threshold because adapter clocks and queue load vary.
+            let desc = D3D12_QUERY_HEAP_DESC {
+                Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+                Count: 2,
+                NodeMask: 0,
+            };
+            // SAFETY: stamps stays alive until the fence completes. The first
+            // FULL words of the readback buffer are unused by the textures.
+            unsafe {
+                host.device.CreateQueryHeap(&desc, &mut stamps)?;
+                let heap = stamps.as_ref().unwrap();
+                cmd.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+                for _ in 0..REPEATS {
+                    surface
+                        .filter(&list, 0x29, &scene, &depth, [1280, 720])
+                        .unwrap();
+                }
+                cmd.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                cmd.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &back, 0);
+            }
+            change(out, read, source);
+            copy(out, SCENE, true);
+            change(out, source, read);
+            // Switch size and format on the same command list. The depth
+            // fixture is flat in the upper left 64x8 subrectangle.
+            copy(&wide, FP16, false);
+            change(&wide, dest, read);
+            let other = surface.filter(&list, 0x29, &wide, &depth, [64, 8]).unwrap();
+            change(&other, read, source);
+            copy(&other, EDGE_DEPTH, true);
+            change(&other, source, read);
+        }
         list.close();
 
         // SAFETY: resources and list outlive fence completion. Read only the
-        // contiguous regions written by the three copies above.
+        // contiguous regions written by the copies above.
         let result = unsafe {
             let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
             host.run_own(cmd, &fence, 1)?;
@@ -168,13 +251,60 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             host.device.GetDeviceRemovedReason()?;
             let mut mapped = std::ptr::null_mut();
             back.Map(0, None, Some(&mut mapped))?;
-            let data = std::slice::from_raw_parts(mapped.cast::<u32>().add(FULL), FULL + 2 * HALF)
-                .to_vec();
+            if stamps.is_some()
+                && let Some(hz) = host.graphics_timestamp_frequency()
+            {
+                let ticks = std::slice::from_raw_parts(mapped.cast::<u64>(), 2);
+                let ms = (ticks[1] - ticks[0]) as f64 * 1000.0 / hz as f64 / f64::from(REPEATS);
+                eprintln!("sky={sky} 1280x720 surface GPU mean over {REPEATS} passes: {ms:.3} ms");
+            }
+            let end = if filtered.is_some() {
+                EDGE_DEPTH + FP16_WORDS
+            } else {
+                SCENE
+            };
+            let data =
+                std::slice::from_raw_parts(mapped.cast::<u32>().add(FULL), end - FULL).to_vec();
             back.Unmap(0, Some(&D3D12_RANGE::default()));
             data
         };
         let (diffuse, rest) = result.split_at(FULL);
-        let (miss, screen) = rest.split_at(HALF);
+        let (miss, rest) = rest.split_at(HALF);
+        let (screen, cleaned) = rest.split_at(HALF);
+        if filtered.is_some() {
+            let (cleaned, rgba) = cleaned.split_at(FULL);
+            assert_eq!(rgba.len(), FP16_WORDS);
+            for (i, pixel) in rgba.chunks_exact(2).enumerate() {
+                let value = if sky && i == 4 * 64 + 32 {
+                    0x5000
+                } else {
+                    0x3000
+                };
+                let alpha = if i % 2 == 0 { 0x3800 } else { 0x3c00 };
+                assert_eq!(pixel, &[value | (value << 16), value | (alpha << 16)]);
+            }
+            let p = &cleaned[CENTER..];
+            eprintln!(
+                "sky={sky} surface red bits: spike={:x}, edge={:x}, window={:x}, broad={:x}",
+                p[0] & 2047,
+                p[12] & 2047,
+                p[13] & 2047,
+                p[23] & 2047
+            );
+            assert_eq!(p[0], if sky { grey(20) } else { grey(12) });
+            assert_eq!(p[5], grey(11));
+            assert_eq!(&p[8..10], &[0, 0]);
+            assert_eq!(p[12], p[0], "the far window leaked across a depth edge");
+            assert_eq!(p[13], grey(20), "the far window was darkened");
+            assert_eq!(p[33], warm, "warm light was changed");
+            if sky {
+                assert_eq!(cleaned[1280], grey(18));
+                assert_eq!(p[23], grey(18));
+            } else {
+                assert_eq!(cleaned[1280], p[23]);
+                assert!((grey(13)..grey(15)).contains(&p[23]));
+            }
+        }
         let (lo, hi) = diffuse
             .iter()
             .map(|p| red_rgb9e5(*p))

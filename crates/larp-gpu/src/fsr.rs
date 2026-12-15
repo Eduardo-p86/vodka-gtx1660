@@ -138,6 +138,7 @@ pub fn version() -> Option<String> {
 struct Runtime {
     /// One caller at a time (`crate::ffx::Api`).
     context: Mutex<ffx::Context>,
+    surface: crate::ambient::Surface,
 }
 
 // SAFETY: the runtime's handle, used under its lock.
@@ -270,7 +271,7 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         "FSR: the title's upscaler context made"
     );
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = running;
-    (Context { runtime: Some(Arc::new(Runtime { context: Mutex::new(context) })) }, ffx::OK)
+    (Context { runtime: Some(Arc::new(Runtime { context: Mutex::new(context), surface: Default::default() })) }, ffx::OK)
 }
 
 /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
@@ -380,6 +381,11 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             d.sharpen = u8::from(sharpness > 0.0);
             d.sharpness = sharpness;
             let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
+            if let (Some(color), Some(depth)) = (host[0], host[1])
+                && let Some(filtered) = runtime.surface.filter(list, ctx_flags, color, depth, title.render)
+            {
+                d.resources[0] = ffx::resource(&filtered, ffx::STATE_COMPUTE_READ);
+            }
             // SAFETY: the runtime's context, an open host list and live
             // host resources.
             result = Some(unsafe { (api.dispatch)(&mut *context, &d.header) });
