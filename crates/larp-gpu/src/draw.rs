@@ -5154,7 +5154,7 @@ impl State {
                 self.mark_replay_needed(false);
             }
         } else if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
-            && crate::ambient::fog::bindings(role).is_none()
+            && !crate::ambient::fog::is_fog(role)
             && crate::ambient::on()
             && self.ambient(list, p, role)
         {
@@ -5166,7 +5166,9 @@ impl State {
     fn begin_fog(&self, list: &HostList, p: &HostPipeline) -> Option<crate::ambient::fog::Fog> {
         let stage = p.stages.first()?;
         let role = stage.shader.ambient?;
-        crate::ambient::fog::bindings(role)?;
+        if !crate::ambient::fog::is_fog(role) {
+            return None;
+        }
         let outputs = stage.translated().used.iter().filter(|u| u.kind == ResourceType::Uav)
             .map(|u| (u.root == RootType::Table).then_some((u.slot, u.table_offset_dwords)));
         let (slot, offset) = crate::ambient::fog::output(role, outputs)?;
@@ -5276,6 +5278,27 @@ impl State {
             }
             return any;
         }
+        if role == Role::AlphaSky {
+            use crate::ambient::{ALPHA_SKY_LIGHT, ALPHA_SKY_UAVS, RADIANCE_FORMAT};
+            use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
+            let matches_uavs = t
+                .used
+                .iter()
+                .filter(|u| u.kind == ResourceType::Uav)
+                .map(|u| (u.root == RootType::Table && u.slot == 1).then_some(u.table_offset_dwords))
+                .eq(ALPHA_SKY_UAVS.iter().copied().map(Some));
+            let Some((image, d)) = matches_uavs.then(|| entry(ALPHA_SKY_LIGHT)).flatten() else {
+                once!(?role, program = %p.name, "no stand-in for alpha sky-probe fallback: unexpected UAV layout");
+                return false;
+            };
+            if d.MipLevels != 1
+                || d.SampleDesc.Count != 1
+                || (!matches!(d.Format, DXGI_FORMAT_R16G16B16A16_FLOAT) && d.Format != RADIANCE_FORMAT)
+            {
+                return false;
+            }
+            return crate::ambient::after(list, role, &image, None);
+        }
         if role == Role::ScreenSpace {
             use crate::ambient::{SCREEN_LIGHT, screen_target};
             let bound = t.used.iter().any(|u| {
@@ -5318,10 +5341,27 @@ impl State {
                 };
                 found
             }
-            Role::ScreenSpace | Role::Air | Role::AirProbe | Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::Diffusion => unreachable!("handled separately"),
+            Role::ScreenSpace
+            | Role::Air
+            | Role::AirProbe
+            | Role::AlphaSky
+            | Role::FogComposite
+            | Role::Scatter
+            | Role::ScatterIndirect
+            | Role::AlphaOit
+            | Role::Diffusion => unreachable!("handled separately"),
         };
         let depth = match role {
-            Role::Radiance | Role::ScreenSpace | Role::Air | Role::AirProbe | Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::Diffusion => None,
+            Role::Radiance
+            | Role::ScreenSpace
+            | Role::Air
+            | Role::AirProbe
+            | Role::AlphaSky
+            | Role::FogComposite
+            | Role::Scatter
+            | Role::ScatterIndirect
+            | Role::AlphaOit
+            | Role::Diffusion => None,
             Role::Resolve => {
                 let fits = |d: &D3D12_RESOURCE_DESC| {
                     crate::ambient::depth_read(d.Format).is_some() && (d.Width, d.Height) == (of.Width, of.Height)
@@ -8452,7 +8492,14 @@ impl State {
             }
         } else if kind == DISPATCH
             && let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
-            && matches!(role, crate::ambient::Role::Miss | crate::ambient::Role::ScreenSpace | crate::ambient::Role::Air | crate::ambient::Role::AirProbe)
+            && matches!(
+                role,
+                crate::ambient::Role::Miss
+                    | crate::ambient::Role::ScreenSpace
+                    | crate::ambient::Role::Air
+                    | crate::ambient::Role::AirProbe
+                    | crate::ambient::Role::AlphaSky
+            )
             && crate::ambient::on()
             && self.ambient(list, p, role)
         {

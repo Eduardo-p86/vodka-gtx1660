@@ -100,12 +100,21 @@ pub(crate) enum Role {
     AirProbe,
     /// The full-resolution, in-place blend of scene colour with atmospheric light.
     FogComposite,
-    /// A later diffusion/inscattering blend. Only the first UAV is scene colour.
+    /// A later diffusion/inscattering blend. Scene colour is at table 1 offset 88
+    /// (`CS_ApplyDiffusionInScattering_*`) or 96 (`CS_IndirectApplyDiffusionInScattering_*`).
     Scatter,
     ScatterIndirect,
+    /// Full-resolution in-place OIT alpha particle resolve (`CS_AlphaOitResolve_*`).
+    AlphaOit,
+    /// Unoccluded 2D sky-probe fallback for alpha particles (`CS_DeferredFallbacksAlpha_SkyProbe_*`).
+    AlphaSky,
     /// Scalar weight for the later diffusion blur.
     Diffusion,
 }
+
+/// Exact table-1 UAV offsets for `CS_DeferredFallbacksAlpha_SkyProbe_*`. Only the first is 2D sky radiance.
+pub(crate) const ALPHA_SKY_UAVS: &[u32] = &[48, 56, 64];
+pub(crate) const ALPHA_SKY_LIGHT: (u8, u32) = (1, 48);
 
 /// The program's part in this, by its name in the container.
 pub(crate) fn role(container: &[u8]) -> Option<Role> {
@@ -120,10 +129,14 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::ScreenSpace)
     } else if variant(container, b"CS_ApplyCombinedDeferred_") || variant(container, b"CS_ApplyCombinedDeferredAddFogMod_") {
         Some(Role::FogComposite)
-    } else if has(b"CS_ApplyDiffusionInScattering_4d282595_Wrapped") {
+    } else if variant(container, b"CS_ApplyDiffusionInScattering_") || variant(container, b"CS_ApplyDiffusionInScattering_HeatHaze_") {
         Some(Role::Scatter)
-    } else if has(b"CS_IndirectApplyDiffusionInScattering_c909c675_Wrapped") {
+    } else if variant(container, b"CS_IndirectApplyDiffusionInScattering_") || variant(container, b"CS_IndirectApplyDiffusionInScattering_HeatHaze_") {
         Some(Role::ScatterIndirect)
+    } else if variant(container, b"CS_AlphaOitResolve_") {
+        Some(Role::AlphaOit)
+    } else if variant(container, b"CS_DeferredFallbacksAlpha_SkyProbe_") {
+        Some(Role::AlphaSky)
     } else if variant(container, b"CS_GenerateDiffusionMask_") {
         Some(Role::Diffusion)
     } else if has(b"CS_SpatialFilterAlpha") || has(b"CS_GatherAndShadeAlpha_Fallback") {
@@ -132,7 +145,10 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         || has(b"CS_ProcessScatteringVolume")
         || has(b"CS_RayMiss_Volumetrics")
         || has(b"CS_ResolveVolumetrics")
-        || (has(b"CS_TransmissionVolumetricsTemporal") && !has(b"Submerged"))
+        || (has(b"CS_TransmissionVolumetrics")
+            && !has(b"Submerged")
+            && !has(b"ClearTiles")
+            && !has(b"GenerateTiles"))
     {
         Some(Role::Air)
     } else {
@@ -204,9 +220,9 @@ fn reflected_level() -> f32 {
     *SPECULAR.get_or_init(|| parse_reflected(std::env::var("LARP_AMBIENT_SPECULAR").ok().as_deref()))
 }
 
-/// The share of the estimate with `LARP_AMBIENT` unset: Victory's GTX 1660
-/// preset (4 and 2.5 too bright).
-const SHARE: f32 = 0.85;
+/// The share of the estimate with `LARP_AMBIENT` unset: balanced for GTX 1660
+/// so backlit indoor characters remain legible without washing out rooms.
+const SHARE: f32 = 1.05;
 /// Default indoor volumetric fog preset scale (`LARP_AMBIENT_AIR`).
 const AIR_CAP: f32 = 1.0;
 
@@ -494,7 +510,8 @@ float3 indoor_highlights(float3 rgb) {
     float y = dot(rgb, LUMA);
     if (y <= knee || indoor <= 0.0) return rgb;
     float excess = y - knee;
-    float limited = knee + excess * knee / (knee + indoor * excess);
+    float range = 0.85 * knee;
+    float limited = knee + excess * range / (range + indoor * excess);
     return rgb * (limited / y);
 }
 #endif
@@ -955,7 +972,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
         (Set::Off, _) => return false,
         // Volumetric fog capping uses room radiance from KEEP.
         (Set::Constant(_), role) if role != Role::Resolve => return false,
-        (_, Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::Diffusion) => match air_cap() {
+        (_, Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::AlphaOit | Role::Diffusion) => match air_cap() {
             Some(scale) => (scale, 0.0f32),
             None => return false,
         },
@@ -964,7 +981,11 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
             None => return false,
         },
         (_, Role::AirProbe) => match air_cap() {
-            Some(scale) => (0.30 * scale, 1.0f32),
+            Some(scale) => (0.15 * scale, 0.0f32),
+            None => return false,
+        },
+        (_, Role::AlphaSky) => match air_cap() {
+            Some(scale) => (0.14 * scale, 0.0f32),
             None => return false,
         },
         (Set::Estimate(_), Role::Miss | Role::ScreenSpace) => (reflected_level(), 0.0f32),
@@ -973,7 +994,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     };
     // The estimate needs a frame's light first. The screen and air passes
     // also need place/enclosure populated by Resolve.
-    let needs_enclosure = matches!(role, Role::ScreenSpace | Role::Air | Role::AirProbe) || fog::bindings(role).is_some();
+    let needs_enclosure = matches!(role, Role::ScreenSpace | Role::Air | Role::AirProbe | Role::AlphaSky) || fog::is_fog(role);
     if role != Role::Radiance && (needs_enclosure || constant == 0.0) && !KEPT.load(Ordering::Relaxed) {
         return false;
     }
@@ -984,10 +1005,10 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     let (of, seen) = unsafe { (image.GetDesc(), depth.map(|d| d.GetDesc())) };
     let is_3d = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
     let depth_format = match (role, &seen) {
-        (Role::Radiance | Role::ScreenSpace | Role::Air | Role::AirProbe | Role::Diffusion, _) => None,
-        (Role::FogComposite | Role::Scatter | Role::ScatterIndirect, Some(d))
+        (Role::Radiance | Role::ScreenSpace | Role::Air | Role::AirProbe | Role::AlphaSky | Role::Diffusion, _) => None,
+        (Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::AlphaOit, Some(d))
             if d.Format == of.Format && d.Width == of.Width && d.Height == of.Height => Some(d.Format),
-        (Role::FogComposite | Role::Scatter | Role::ScatterIndirect, _) => return false,
+        (Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::AlphaOit, _) => return false,
         (_, Some(d)) => match depth_read(d.Format) {
             Some(f) => Some(f),
             None => return false,
@@ -1098,11 +1119,11 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
             Role::ScreenSpace => {
                 run(&pass.screen, of.Width.div_ceil(8) as u32, of.Height.div_ceil(8), 1, image);
             }
-            Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::Diffusion => {
+            Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::AlphaOit | Role::Diffusion => {
                 let pso = if role == Role::Diffusion { &pass.diffusion } else { &pass.composite };
                 run(pso, of.Width.div_ceil(8) as u32, of.Height.div_ceil(8), 1, image);
             }
-            Role::Air | Role::AirProbe => {
+            Role::Air | Role::AirProbe | Role::AlphaSky => {
                 if is_3d {
                     let pso = if of.Format == RADIANCE_FORMAT { &pass.air3 } else { &pass.air4 };
                     run(
@@ -1138,7 +1159,7 @@ mod tests {
 
     #[test]
     fn settings() {
-        assert_eq!(parse(None), Set::Estimate(0.85));
+        assert_eq!(parse(None), Set::Estimate(1.05));
         assert_eq!(parse(Some("")), Set::Off);
         assert_eq!(parse(Some("off")), Set::Off);
         assert_eq!(parse(Some("0")), Set::Off);
@@ -1197,12 +1218,21 @@ mod tests {
         assert_eq!(role(b"CS_GenerateDiffusionMask_9c2d450c_Wrapped"), Some(Role::Diffusion));
         assert_eq!(role(b"CS_ApplyDiffusionInScattering_4d282595_Wrapped"), Some(Role::Scatter));
         assert_eq!(role(b"CS_IndirectApplyDiffusionInScattering_c909c675_Wrapped"), Some(Role::ScatterIndirect));
-        assert_eq!(role(b"CS_ApplyDiffusionInScattering_HeatHaze_4d282595_Wrapped"), None);
-        assert_eq!(role(b"CS_IndirectApplyDiffusionInScattering_ffffffff_Wrapped"), None);
+        assert_eq!(role(b"CS_ApplyDiffusionInScattering_HeatHaze_4d282595_Wrapped"), Some(Role::Scatter));
+        assert_eq!(role(b"CS_IndirectApplyDiffusionInScattering_HeatHaze_c909c675_Wrapped"), Some(Role::ScatterIndirect));
+        assert_eq!(role(b"CS_AlphaOitResolve_40c4baa3_Wrapped"), Some(Role::AlphaOit));
+        assert_eq!(role(b"CS_DeferredFallbacksAlpha_SkyProbe_99ec4412_Wrapped"), Some(Role::AlphaSky));
+        assert_eq!(role(b"CS_IndirectApplyDiffusionInScattering_ffffffff_Wrapped"), Some(Role::ScatterIndirect));
+        assert_eq!(role(b"CS_IndirectApplyDiffusionInScattering_zzz0c675_Wrapped"), None);
         assert_eq!(role(b"CS_ApplyCombinedDeferredWater_1e5750b4_Wrapped"), None);
         assert_eq!(role(b"CS_ProcessTransmittanceVolume_bdc109a3_Wrapped"), None);
         assert_eq!(role(b"..CS_ProcessTransmittanceVolume_bdc109a3_Wrapped.."), None);
         assert_eq!(role(b"..CS_AccumulateLocalLightInscatteringVolume_12345678.."), Some(Role::Air));
+        assert_eq!(role(b"..CS_TransmissionVolumetrics_bd25dcd5_Wrapped.."), Some(Role::Air));
+        assert_eq!(role(b"..CS_TransmissionVolumetrics_Tiled_ff333313_Wrapped.."), Some(Role::Air));
+        assert_eq!(role(b"..CS_TransmissionVolumetrics_ClearTiles_3020842c_Wrapped.."), None);
+        assert_eq!(role(b"..CS_TransmissionVolumetrics_GenerateTiles_e21fc394_Wrapped.."), None);
+        assert_eq!(role(b"..CS_TransmissionVolumetricsSubmerged_bbfb2953_Wrapped.."), None);
         assert_eq!(role(b"..CS_TransmissionVolumetricsTemporal_f782a03c_Wrapped.."), Some(Role::Air));
         assert_eq!(role(b"..CS_TransmissionVolumetricsTemporal_Tiled_60c4612a_Wrapped.."), Some(Role::Air));
         assert_eq!(role(b"..CS_TransmissionVolumetricsTemporal_VolumePortalsOnly_f782a03c_Wrapped.."), Some(Role::Air));

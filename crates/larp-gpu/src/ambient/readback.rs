@@ -14,9 +14,9 @@ fn red_rgb9e5(pixel: u32) -> f32 {
 }
 
 #[test]
-#[ignore = "requires a hardware D3D12 host and LARP_AMBIENT=0.85"]
+#[ignore = "requires a hardware D3D12 host and LARP_AMBIENT=1.05"]
 fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
-    assert_eq!(set(), Set::Estimate(0.85));
+    assert_eq!(set(), Set::Estimate(1.05));
     let host = host().expect("hardware D3D12 host");
     let pass = pass().expect("ambient pipeline");
     let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -36,6 +36,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
     const SIZE: u64 = ((MASK + STRIP) * 4) as u64;
     const REPEATS: u32 = 16;
     const CENTER: usize = FULL / 2 + 640;
+    const FLOOR: usize = 450 * 1280 + 800;
     let warm = (19 << 6) | (17 << 17) | (15 << 27);
     let cool = grey(18) | (8 << 22); // RGB 8, 8, 10
     let blue = (11 << 6) | (16 << 17) | (19 << 27);
@@ -131,6 +132,16 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             ]);
             distances[CENTER + 72..CENTER + 78].fill(0.0001f32.to_bits());
             distances[CENTER + 75] = 0;
+            // Oblique floor depth gradient (+3.5% depth per row) with a 3x3
+            // bright reflection cluster that must still match depth vertically.
+            for dy in -6isize..=6 {
+                let row = ((450isize + dy) as usize) * 1280;
+                let z = (0.05f32 + (dy as f32) * 0.00175).to_bits();
+                distances[row + 794..=row + 806].fill(z);
+                if (-1..=1).contains(&dy) {
+                    scene[row + 799..=row + 801].fill(grey(18));
+                }
+            }
             if backlit {
                 // A bright doorway covers 16 of 256 exposure samples.
                 for y in 225..405 {
@@ -322,7 +333,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             copy(&haze, EDGE_DEPTH + FP16_WORDS, true);
             // Replay the later blend over the corrected image, once per
             // layout. Preserve pixels outside its tiles and lit signs.
-            for (index, role) in [Role::Scatter, Role::ScatterIndirect]
+            for (index, role) in [Role::Scatter, Role::ScatterIndirect, Role::AlphaOit]
                 .into_iter()
                 .enumerate()
             {
@@ -335,13 +346,19 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 change(&haze, uav, source);
                 copy(&haze, EDGE_DEPTH + FP16_WORDS + (3 + index) * STRIP, true);
             }
-            // Exercise the per-cell air depth separately from the fog blend.
+            // Exercise per-cell air depth and the alpha sky-probe fallback separately.
             change(&haze, source, dest);
             copy(&haze, BEFORE, false);
             change(&haze, dest, uav);
             assert!(after(&list, Role::Air, &haze, None));
             change(&haze, uav, source);
             copy(&haze, EDGE_DEPTH + FP16_WORDS + 2 * STRIP, true);
+            change(&haze, source, dest);
+            copy(&haze, BEFORE, false);
+            change(&haze, dest, uav);
+            assert!(after(&list, Role::AlphaSky, &haze, None));
+            change(&haze, uav, source);
+            copy(&haze, EDGE_DEPTH + FP16_WORDS + 6 * STRIP, true);
             copy(&mask, MASK, false);
             change(&mask, dest, uav);
             assert!(
@@ -447,7 +464,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 }
             }
             let end = if filtered.is_some() {
-                EDGE_DEPTH + FP16_WORDS + 5 * STRIP
+                EDGE_DEPTH + FP16_WORDS + 7 * STRIP
             } else {
                 SCENE
             };
@@ -465,6 +482,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             let (haze, mask) = air.split_at(STRIP);
             let (mask, scattering) = mask.split_at(STRIP);
             let (scattering, late) = scattering.split_at(STRIP);
+            let (late, alpha_sky) = late.split_at(3 * STRIP);
             for pass in late.chunks_exact(STRIP) {
                 assert_eq!(pass[0], 0);
                 assert_eq!(pass[12], grey(10));
@@ -479,12 +497,15 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 }
             }
             assert_eq!(scattering[0], 0);
+            assert_eq!(alpha_sky[0], 0);
             if sky {
                 assert_eq!(scattering[40], grey(12));
+                assert_eq!(alpha_sky[40], grey(12));
             } else {
                 // 2 m from the camera gives a cap near 0.0044. A missing
                 // depth weight or the unscaled outdoor cap falls outside it.
                 assert!((grey(7)..grey(8)).contains(&scattering[40]));
+                assert!(alpha_sky[40] < grey(10), "indoor alpha sky fallback stayed bright");
             }
             let blur = f32::from_bits(mask[22]);
             eprintln!(
@@ -579,6 +600,18 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 assert_eq!(p[23], grey(12), "5x3 highlight cluster survived");
                 assert!((grey(13)..grey(14)).contains(&cleaned[1280]));
             }
+            assert_eq!(
+                cleaned[FLOOR],
+                if sky { grey(18) } else { grey(12) },
+                "oblique floor cluster survived indoors"
+            );
+            if backlit && opening && !sky {
+                let glass = cleaned[300 * 1280 + 320];
+                assert!(
+                    glass > grey(14) && glass < grey(16),
+                    "glass doorway window daylight not compressed into detail range: {glass:#x}"
+                );
+            }
         }
         let (lo, hi) = diffuse
             .iter()
@@ -589,7 +622,10 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             grey(20) & 2047,
             screen[1] & 2047
         );
-        assert!(lo > 0.0 && hi < 0.30);
+        assert!(
+            lo > 0.0 && hi < 0.125 * SHARE * 2.5 + 0.01,
+            "diffuse estimate exceeded its probe ceiling"
+        );
         if sky {
             assert!(hi > 2.0 * lo, "outdoor probe contribution was lost");
         } else {

@@ -79,7 +79,7 @@ void measure(uint3 tid : SV_GroupThreadID, uint i : SV_GroupIndex) {
             float bright = 0.0;
             [loop] for (uint k = 0; k < 64; ++k)
                 bright += openings[k] * smoothstep(4.0, 8.0, float(k) - mid);
-            backlit = smoothstep(1.0, 16.0, bright);
+            backlit = smoothstep(1.0, 10.0, bright);
         }
         cells[ROOM_INDEX + 1 + queue_index] = float4(base, backlit, 0, 1);
     }
@@ -97,20 +97,24 @@ void repair_cluster(int2 p, float z, float y, float base, float cool, inout floa
         [unroll]
         for (uint i = 0; i < 8; ++i) {
             uint k = i + (i >= 4u ? 1u : 0u);
-            int2 q = p + (int2(k % 3u, k / 3u) - 1) * radius;
+            int2 step = int2(k % 3u, k / 3u) - 1;
+            int2 q = p + step * radius;
             if (any(q < 0) || any(q >= int2(size))) continue;
             float d = depth.Load(int3(q, 0));
-            if (abs(d - z) > z * 0.055) continue;
+            // Allow vertical perspective gradient on oblique floors and beds while rejecting real depth edges.
+            float tol = z * (0.055 + 0.018 * float(abs(step.y) * radius));
+            if (abs(d - z) > tol) continue;
             float3 other = scene.Load(int3(q, 0)).rgb;
             if (invalid_color(other)) continue;
             matched++;
             float v = max(0.0, dot(other, LUMA));
             if (v > min(0.46 * y, 2.0 * base)) continue;
             dark++;
-            float w = (radius == 3 ? 2.0 : 1.0) * rcp(1.0 + 60.0 * abs(d - z) / z);
+            float w = (radius == 3 ? 2.0 : 1.0) * rcp(1.0 + 3.3 * abs(d - z) / max(tol, 1e-6));
             sum += other * w;
             weight += w;
         }
+        if (dark >= 4) break;
     }
     if (dark < 3) return;
     float3 local = sum / max(weight, 1e-6);
@@ -131,20 +135,21 @@ void filter_color(int2 p, inout float3 rgb, float4 room, float2 exposure) {
         // Lift a backlit subject without raising black or flattening the
         // middle tones. Keep the curve monotone even at full strength.
         float shadow = saturate(1.0 - y / base);
-        rgb *= 1.0 + 1.55 * indoor * exposure.y * shadow * shadow;
+        rgb *= 1.0 + 1.70 * indoor * exposure.y * shadow * shadow;
         return;
     }
     // Low and middle tones do not need a neighbourhood search.
     if (y <= 1.5 * base) return;
     float z = depth.Load(int3(p, 0));
-    // Reversed Z, nominal near plane 0.1 m. Window detail gets a wider
-    // luminance range than cloth. Never inpaint the distant scene.
+    // Reversed Z, nominal near plane 0.1 m. Window glass panes and sunlit terraces (z < 0.036, >2.8 m)
+    // still get daylight compression while skipping neighbourhood inpainting below 16..40 m.
     float near_surface = smoothstep(0.0025, 0.00625, z);
+    float opening_view = 1.0 - smoothstep(0.020, 0.036, z);
     float3 distant = rgb;
-    if (near_surface < 1.0 && y > 4.0 * base) {
+    if (opening_view > 0.0 && y > 4.0 * base) {
         float excess = y - 4.0 * base;
-        float range = 5.0 * base;
-        float strength = indoor * window_white(rgb);
+        float range = 4.5 * base;
+        float strength = indoor * opening_view * window_white(rgb);
         if (strength > 0.0) {
             float limited = 4.0 * base + excess * range / (range + strength * excess);
             distant *= limited / y;
@@ -158,10 +163,11 @@ void filter_color(int2 p, inout float3 rgb, float4 room, float2 exposure) {
     [unroll]
     for (int i = 0; i < 9; ++i) {
         if (i == 4) continue;
-        int2 q = p + int2(i % 3, i / 3) - 1;
+        int2 step = int2(i % 3, i / 3) - 1;
+        int2 q = p + step;
         if (any(q < 0) || any(q >= int2(size))) continue;
         float dz = depth.Load(int3(q, 0));
-        if (abs(dz - z) > z * 0.045) continue;
+        if (abs(dz - z) > z * (0.045 + 0.022 * abs(float(step.y)))) continue;
         float3 other = scene.Load(int3(q, 0)).rgb;
         if (invalid_color(other)) continue;
         float v = max(dot(other, LUMA), 0.0);
@@ -191,7 +197,17 @@ void filter_color(int2 p, inout float3 rgb, float4 room, float2 exposure) {
         float excess = lum - knee;
         float range = base * 1.35;
         float limit = knee + excess * range / (range + excess);
-        result *= lerp(1.0, limit / lum, neutral);
+        result *= lerp(1.0, limit / lum, neutral * (1.0 - 0.65 * opening_view));
+        lum = dot(result, LUMA);
+    }
+    if (opening_view > 0.0 && lum > 4.0 * base) {
+        float excess = lum - 4.0 * base;
+        float range = 4.5 * base;
+        float strength = opening_view * window_white(result);
+        if (strength > 0.0) {
+            float limited = 4.0 * base + excess * range / (range + strength * excess);
+            result *= limited / lum;
+        }
     }
     rgb = lerp(distant, lerp(rgb, result, indoor), near_surface);
 }

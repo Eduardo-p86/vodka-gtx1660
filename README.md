@@ -14,7 +14,7 @@ GPUs below DXR Tier 1.1 (such as GTX 1660 6 GB) lack `D3D12_RAYTRACING_TIER_1_1`
 
 Key modifications in this repository:
 
-- **GTX 1660 revision 5** uses overhead depth to distinguish a large doorway under a ceiling from open sky. It checks two later scattering passes for excess light over silhouettes, accounts for glass in the backlight estimate and protects more VRAM for active XeSS frame generation on tight budgets. The extra scattering checks have a GPU cost. Results depend on which passes the game runs.
+- **GTX 1660 revision 5** corrects the fog filter on the diffusion passes the game actually runs, including the `HeatHaze` variants and the full-resolution scene colour UAV. It also limits indoor smoke from alpha particles (sky-probe fallback, OIT resolve and non-temporal volumetrics). Daylight through glass and onto nearby terraces is compressed. Reflection specks on angled floors are repaired. The default indirect light is raised to `1.05`. On cards under 6 GiB, VRAM headroom is reserved from the first frame and mapped windows are capped at 128 MiB. Measured on a GTX 1660 at 1280×720: surface filter about 0.22 ms, fog correction about 0.12 ms.
 - **GTX 1660 revision 4** softens intense white daylight seen through doors and windows from indoors. It keeps the view brighter than nearby surfaces and applies a small shadow lift when a bright opening is in view. It also reduces light added by fog over dark subjects. The window filter runs on HDR input before XeSS or FSR. It cannot recover detail already clipped by the game. The lighting shaders reuse depth weights and rotate the same eight occlusion samples with a single sine and cosine pair per pixel.
 - **GTX 1660 revision 3** limits excessive fog and diffusion blur indoors. It compares the scene before and after the fog blend, so it can recover contrast on silhouettes while preserving light sources that were already in the image. It also checks two wider rings of pixels at similar depth to catch clusters of white specks on fabric and door frames. The brightness limit follows the middle range of the current HDR image. The fog correction runs independently of the XeSS/FSR surface filter.
 - **GTX 1660 revision 2** filters the HDR scene before XeSS or FSR builds its frame history. It checks nearby pixels at similar depths to remove isolated white specks on surfaces such as bedding and door frames. A separate brightness limit softens large cool-white patches indoors. The filter skips distant views and fades out as more sky becomes visible. It requires ambient estimation, HDR and inverted depth. Native rendering without XeSS or FSR retains revision 1's lighting changes.
@@ -58,7 +58,7 @@ Key modifications in this repository:
    ```
    Optional parameters:
    - `-Console series-s` (default, recommended for 6 GB VRAM) or `-Console series-x`
-   - `-CardBudget 4300` / `-StreamBudget 1600` / `-Workers 6`
+   - `-CardBudget 4200` / `-StreamBudget 1400` / `-Workers 6`
    - `-SkipToIIS` (passes `-skipToIIS` to the title)
    - `-NoXeSSFG` disables XeSS frame generation for one run when `frame_generator = xess`. It leaves the upscaler, resolution and saved settings alone. The displayed FPS can drop because it excludes generated frames. This switch does not affect FSR or DLSS frame generation.
    - `-LightingLog` creates a local `lighting-*.log` next to `vodka.exe` when a lighting pass runs. Each pass appears once. Look for `FogComposite`, `Scatter` or `ScatterIndirect`, `Diffusion` and `Surface`. The log contains technical pass information only. It does not record frames or upload data.
@@ -72,7 +72,7 @@ Key modifications in this repository:
 
 **Para atualizar da R1 até a R4** — Feche o VODKA, guarde uma cópia do `vodka.exe` atual e substitua apenas esse arquivo pelo do ZIP da R5. Mantenha suas configurações, seus shaders e seu launcher personalizado. O launcher da R5 inclui a opção de registrar os filtros usados.
 
-A R5 usa a distância até o teto para distinguir uma porta grande de uma vista a céu aberto. Ela corrige o excesso de luz em duas etapas posteriores de névoa, considera janelas com vidro ao clarear personagens em contraluz e limita o brilho de áreas externas vistas de dentro. O filtro não recupera detalhes que o jogo já transformou em branco uniforme.
+A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (inclusive as variantes `HeatHaze`). Ela também limita a fumaça de partículas em ambientes internos e comprime a luz do dia vista pelo vidro. Além disso, remove pontos brilhantes do piso visto em ângulo, aumenta a luz indireta padrão para `1.05` e reserva VRAM desde o primeiro quadro em placas de 6 GB. A R5 também usa a distância até o teto para distinguir uma porta grande de uma vista a céu aberto. Ela corrige o excesso de luz em duas etapas posteriores de névoa, considera janelas com vidro ao clarear personagens em contraluz e limita o brilho de áreas externas vistas de dentro. O filtro não recupera detalhes que o jogo já transformou em branco uniforme.
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
@@ -99,11 +99,12 @@ Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espa�
 | Variable | Description |
 | --- | --- |
 | `LARP_RT=off` | Disables hardware ray tracing on DXR Tier 1.0 GPUs. |
-| `LARP_AMBIENT=0.85` | Sets the indirect lighting estimate. The default is `0.85`. Use `0`/`off` to disable the fallback or `constant:<level>` for flat ambient lighting. |
+| `LARP_AMBIENT=1.05` | Sets the indirect lighting estimate. The default is `1.05`. Use `0`/`off` to disable the fallback or `constant:<level>` for flat ambient lighting. |
 | `LARP_AMBIENT_SHADE=1.2,0.7` | Sets crease shading strength and radius in metres. |
 | `LARP_AMBIENT_AIR=1.0` | Scales the indoor fog, scattering and diffusion limits. Set to `off` to leave these passes untouched. |
 | `LARP_AMBIENT_SPECULAR=0.45` | Scales stand-in reflection intensity (lower avoids glowing indoor eyes/floors/glass). |
-| `LARP_CARD_COPIES_MB=256` | Caps optional GPU buffer mirrors. The overlay's title memory copies total also includes other allocations and can exceed this value. |
+| `LARP_MAPPED_WINDOWS_MB=128` | Caps mapped loose-memory windows in VRAM (auto `128 MiB` on `< 6 GiB` GPUs, `64..4096`). |
+| `LARP_CARD_COPIES_MB=192` | Caps optional GPU buffer mirrors. The overlay's title memory copies total also includes other allocations and can exceed this value. |
 | `LARP_TEX_BLOCK_MB=16` | Sets D3D12MA streamed-texture heap block size (auto `16 MiB` on `< 6 GiB` GPUs). |
 | `LARP_MIP_BIAS=auto-soft` | Applies `log2(render/display)` mip bias during upscaling (XeSS/FSR) for cleaner foliage/hair. |
 | `LARP_SHADER_REPLACE=<dir>` | Overrides the replacement shader directory (must keep `tier10/` inside). |
@@ -134,7 +135,7 @@ cargo build --locked --release -p larp
 To check D3D12 output on a hardware adapter, run the following in PowerShell. This test uses synthetic textures and needs no game assets. It checks two HDR formats, a bright cluster, window contrast, coloured lights, backlit shadows and a light shaft over a silhouette. It measures the surface filter, fog correction, ambient lighting and reflections separately. Each timing averages 16 passes at 1280×720, with half-resolution reflections. The fog timing includes the snapshot copy. These measurements cover only the listed passes. To compare rendered FPS, use the same scene and settings and exclude generated frames.
 
 ```powershell
-$env:LARP_AMBIENT = '0.85'
+$env:LARP_AMBIENT = '1.05'
 $env:LARP_AMBIENT_SHADE = '1.35,0.75'
 $env:LARP_AMBIENT_SPECULAR = '0.45'
 $env:LARP_AMBIENT_AIR = '1.0'

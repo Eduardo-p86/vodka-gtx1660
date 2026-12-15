@@ -534,15 +534,20 @@ fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
 /// guides are about 100 MB and frame generation's input copies 30 to 45 MB
 /// a frame held, and the runtimes' own share is not reported.
 const UPSCALER_ROOM: u64 = 512 << 20;
+const SIX_GB_UNDER: u64 = 6 << 30;
 
 /// The use the copies placed on the card may bring the card's to: four
 /// fifths of the budget, less [`UPSCALER_ROOM`] on a card under
-/// [`SHARE_UNDER`] with Ray Reconstruction or frame generation on. A copy
-/// past it is placed in the PC's memory, which costs reads over the bus;
-/// past the budget the system pages and the device is removed.
+/// [`SHARE_UNDER`] with Ray Reconstruction or frame generation on (or from
+/// frame 0 on <=6 GB cards under [`SIX_GB_UNDER`] so world-load copies do
+/// not consume headroom needed once the upscaler and frame generator start).
 fn placement_cap(budget: u64, upscaler: bool) -> u64 {
     let cap = budget / 10 * 8;
-    if upscaler && budget < SHARE_UNDER { cap.saturating_sub(UPSCALER_ROOM) } else { cap }
+    if (upscaler || budget < SIX_GB_UNDER) && budget < SHARE_UNDER {
+        cap.saturating_sub(UPSCALER_ROOM)
+    } else {
+        cap
+    }
 }
 
 /// Whether Ray Reconstruction or frame generation is on, so takes card
@@ -699,6 +704,19 @@ mod tests {
         let f = Figures { used: upscaled, ..f };
         assert_eq!(placement_room_since(f, 0, true), 0);
         assert!(placement_room_since(f, 0, false) >= UPSCALER_ROOM);
+    }
+
+    #[test]
+    fn a_six_gb_card_keeps_headroom_before_upscaler_presents() {
+        let six_gb_budget = 4800 * (1 << 20);
+        assert_eq!(
+            placement_cap(six_gb_budget, false),
+            (six_gb_budget / 10 * 8).saturating_sub(UPSCALER_ROOM)
+        );
+        assert_eq!(
+            placement_cap(six_gb_budget, false),
+            placement_cap(six_gb_budget, true)
+        );
     }
 
     #[test]

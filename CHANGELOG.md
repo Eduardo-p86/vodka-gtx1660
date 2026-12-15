@@ -2,8 +2,13 @@
 
 ## [0.7.0-gtx1660.5] - 2026-12-15
 
-- Kept indoor lighting active under a nearby ceiling when a broad opening fills the middle of the screen. Adjusted the daylight limit and shadow lift for backlit subjects behind glass.
-- Checked the output layout of direct and indirect diffusion passes before filtering their scene colour. Skipped writes to untouched tiles and left auxiliary textures and heat haze alone.
+- Fixed the indoor fog correction on the diffusion/inscattering passes. It now targets the full-resolution scene colour (table 1 offset 88 for direct dispatches and 96 for indirect ones) instead of a half-resolution auxiliary texture. It also covers the `HeatHaze` variants that the game runs even with heat haze off.
+- Limited indoor smoke from alpha particles. This covers the sky-probe fallback (`CS_DeferredFallbacksAlpha_SkyProbe`, first UAV only), the OIT alpha resolve (`CS_AlphaOitResolve`) and the non-temporal `CS_TransmissionVolumetrics` passes. The volumetric alpha probe now uses distance attenuation.
+- Daylight seen through glass panes and onto terraces 3–15 m away is compressed before XeSS/FSR. The previous limit only applied beyond about 16 m.
+- Bright reflection specks on floors and beds seen at an angle are now repaired. The depth tolerance follows the vertical perspective gradient, and the wider ring is skipped once enough matching neighbours are found.
+- The default indirect light share is now `1.05` (was `0.85`). The backlit shadow lift is slightly stronger for characters in front of bright openings.
+- Cards with a budget under 6 GiB now reserve the upscaler/frame-generation headroom from the first frame. Mapped loose-memory windows are capped at 128 MiB (`LARP_MAPPED_WINDOWS_MB`). Launcher defaults: `LARP_CARD_COPIES_MB=192`, `--card-budget 4200`, `--stream-budget 1400`.
+- Kept indoor lighting active under a nearby ceiling when a broad opening fills the middle of the screen.
 - Included active XeSS frame generation in the existing VRAM headroom policy for optional copies.
 - Added the optional `-LightingLog` launcher switch, plus D3D12 tests for covered and open views with the same amount of visible sky, repeated light scattering and the cost of an empty scattering dispatch.
 

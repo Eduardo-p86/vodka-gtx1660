@@ -398,6 +398,34 @@ fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
 /// A window is mapped while the bytes are under this number and the card
 /// has room by the layer's budget, as for title buffers (`card_for`).
 const WINDOW_MAPPED_MOST: u64 = 4096 << 20;
+/// Cap mapped loose-memory windows on <=6 GB cards (budget < 6 GiB) so they
+/// do not push streamed textures and upscalers into PCIe shared system memory.
+const WINDOW_MAPPED_MOST_SMALL: u64 = 128 << 20;
+
+fn window_mapped_most_for(override_mb: Option<&str>, figures: Option<crate::cardmem::Figures>) -> u64 {
+    if let Some(raw) = override_mb
+        && let Ok(mb) = raw.trim().parse::<u64>()
+        && (64..=4096).contains(&mb)
+    {
+        return mb << 20;
+    }
+    match figures {
+        Some(f) if f.budget < 6 << 30 => WINDOW_MAPPED_MOST_SMALL,
+        _ => WINDOW_MAPPED_MOST,
+    }
+}
+
+fn window_mapped_most() -> u64 {
+    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        let override_mb = std::env::var("LARP_MAPPED_WINDOWS_MB").ok();
+        let limit = window_mapped_most_for(override_mb.as_deref(), crate::cardmem::figures());
+        if limit != WINDOW_MAPPED_MOST {
+            tracing::info!(limit_mb = limit >> 20, "mapped windows: card cap {} MiB", limit >> 20);
+        }
+        limit
+    })
+}
 
 /// Mapped windows ([`WINDOW_MAPPED_MOST`]): bytes alive, windows made,
 /// windows left in the PC's memory for room, and declarations of shader
@@ -461,7 +489,7 @@ pub(crate) fn race(kind: usize, what: impl FnOnce() -> String) {
 fn window_mapped_for(size: u64, spilled: &mut bool) -> Option<(ID3D12Resource, *mut u8)> {
     let host = host()?;
     let room = crate::cardmem::may_place(size);
-    if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > WINDOW_MAPPED_MOST {
+    if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > window_mapped_most() {
         if room {
             MAPPED[0].fetch_sub(size, Ordering::Relaxed);
         }
@@ -5890,12 +5918,12 @@ fn window_mirror(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
 pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
     let (start, len) = copy.span();
     let replacement = if copy.window {
-        if MAPPED[0].load(Ordering::Relaxed) + bytes > WINDOW_MAPPED_MOST {
+        if MAPPED[0].load(Ordering::Relaxed) + bytes > window_mapped_most() {
             return false;
         }
         window_mirror(start, len, true)
     } else {
-        if CARD_BYTES[0].load(Ordering::Relaxed) + bytes > CARD_MOST {
+        if CARD_BYTES[0].load(Ordering::Relaxed) + bytes > card_most() {
             return false;
         }
         mirrored(start, len, true)
@@ -6930,5 +6958,17 @@ mod wide_chunk_tests {
         assert_eq!(card_most_for(None, None), CARD_MOST);
         assert_eq!(card_most_for(Some("512"), six_gb), 512 << 20);
         assert_eq!(card_most_for(Some("32"), six_gb), CARD_MOST_SMALL);
+    }
+
+    #[test]
+    fn window_mapped_most_caps_six_gb_gpus_and_respects_override() {
+        use crate::shadow::{WINDOW_MAPPED_MOST, WINDOW_MAPPED_MOST_SMALL, window_mapped_most_for};
+        let six_gb = Some(crate::cardmem::Figures { budget: 4600 << 20, system: 4600 << 20, used: 0 });
+        let eight_gb = Some(crate::cardmem::Figures { budget: 7200 << 20, system: 7200 << 20, used: 0 });
+        assert_eq!(window_mapped_most_for(None, six_gb), WINDOW_MAPPED_MOST_SMALL);
+        assert_eq!(window_mapped_most_for(None, eight_gb), WINDOW_MAPPED_MOST);
+        assert_eq!(window_mapped_most_for(None, None), WINDOW_MAPPED_MOST);
+        assert_eq!(window_mapped_most_for(Some("256"), six_gb), 256 << 20);
+        assert_eq!(window_mapped_most_for(Some("32"), six_gb), WINDOW_MAPPED_MOST_SMALL);
     }
 }

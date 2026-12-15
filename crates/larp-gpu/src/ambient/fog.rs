@@ -9,26 +9,48 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 
 pub(super) const SOURCE: &str = include_str!("fog.hlsl");
 
-/// Exact UAV offsets in root table 1. The two scattering variants read and
-/// update the first image and write two separate downsampled auxiliaries.
-pub(crate) fn bindings(role: Role) -> Option<&'static [u32]> {
-    match role {
-        Role::FogComposite => Some(&[48]),
-        Role::Scatter => Some(&[72, 88, 96]),
-        Role::ScatterIndirect => Some(&[80, 96, 104]),
-        Role::Diffusion => Some(&[16]),
-        _ => None,
-    }
+/// Whether `role` uses the pre-pass fog snapshot and post-pass composite.
+pub(crate) fn is_fog(role: Role) -> bool {
+    matches!(
+        role,
+        Role::FogComposite
+            | Role::Scatter
+            | Role::ScatterIndirect
+            | Role::AlphaOit
+            | Role::Diffusion
+    )
 }
 
+/// Exact UAV offsets across the shader's tables. Returns the full-resolution
+/// scene colour UAV `(slot, offset)` when the entire UAV layout matches.
 pub(crate) fn output(
     role: Role,
     actual: impl Iterator<Item = Option<(u8, u32)>>,
 ) -> Option<(u8, u32)> {
-    let expected = bindings(role)?;
-    actual
-        .eq(expected.iter().map(|&offset| Some((1, offset))))
-        .then_some((1, expected[0]))
+    let mut got = [None; 5];
+    let mut len = 0;
+    for item in actual {
+        if len == got.len() {
+            return None;
+        }
+        got[len] = item;
+        len += 1;
+    }
+    match (role, &got[..len]) {
+        (Role::FogComposite, [Some((1, 48))]) => Some((1, 48)),
+        (Role::Diffusion, [Some((1, 16))]) => Some((1, 16)),
+        (Role::Scatter, [Some((1, 72)), Some((1, 88)), Some((1, 96))])
+        | (Role::Scatter, [Some((1, 72)), Some((1, 80)), Some((1, 88)), Some((1, 96))]) => {
+            Some((1, 88))
+        }
+        (Role::ScatterIndirect, [Some((1, 80)), Some((1, 96)), Some((1, 104))])
+        | (
+            Role::ScatterIndirect,
+            [Some((1, 80)), Some((1, 88)), Some((1, 96)), Some((1, 104))],
+        ) => Some((1, 96)),
+        (Role::AlphaOit, [Some((0, 1960)), Some((1, 24))]) => Some((1, 24)),
+        _ => None,
+    }
 }
 
 fn eligible(role: Role, d: &D3D12_RESOURCE_DESC) -> bool {
@@ -43,7 +65,7 @@ fn eligible(role: Role, d: &D3D12_RESOURCE_DESC) -> bool {
         return false;
     }
     match role {
-        Role::FogComposite | Role::Scatter | Role::ScatterIndirect => matches!(
+        Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::AlphaOit => matches!(
             d.Format,
             DXGI_FORMAT_R11G11B10_FLOAT | DXGI_FORMAT_R16G16B16A16_FLOAT
         ),
@@ -149,14 +171,25 @@ mod tests {
         let at = |role, offsets: &[u32]| output(role, offsets.iter().map(|&o| Some((1, o))));
         assert_eq!(at(Role::FogComposite, &[48]), Some((1, 48)));
         assert_eq!(at(Role::Diffusion, &[16]), Some((1, 16)));
-        assert_eq!(at(Role::Scatter, &[72, 88, 96]), Some((1, 72)));
-        assert_eq!(at(Role::ScatterIndirect, &[80, 96, 104]), Some((1, 80)));
-        assert_eq!(at(Role::Scatter, &[72, 80, 88, 96]), None);
+        assert_eq!(at(Role::Scatter, &[72, 88, 96]), Some((1, 88)));
+        assert_eq!(at(Role::Scatter, &[72, 80, 88, 96]), Some((1, 88)));
+        assert_eq!(at(Role::ScatterIndirect, &[80, 96, 104]), Some((1, 96)));
+        assert_eq!(
+            at(Role::ScatterIndirect, &[80, 88, 96, 104]),
+            Some((1, 96))
+        );
+        assert_eq!(
+            output(Role::AlphaOit, [Some((0, 1960)), Some((1, 24))].into_iter()),
+            Some((1, 24))
+        );
         assert_eq!(at(Role::Scatter, &[72, 96, 88]), None);
         assert_eq!(at(Role::ScatterIndirect, &[80]), None);
+        assert_eq!(at(Role::AlphaOit, &[1960, 24]), None);
         assert_eq!(output(Role::Diffusion, [Some((0, 16))].into_iter()), None);
-        assert_eq!(bindings(Role::Air), None);
-        assert_eq!(bindings(Role::ScreenSpace), None);
+        assert!(!is_fog(Role::Air));
+        assert!(!is_fog(Role::ScreenSpace));
+        assert!(!is_fog(Role::AlphaSky));
+        assert!(is_fog(Role::AlphaOit));
     }
 
     #[test]

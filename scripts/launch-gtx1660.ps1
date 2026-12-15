@@ -28,8 +28,8 @@ param(
     [string]$GameDir = $env:LARP_GAME_DIR,
     [ValidateSet('series-s', 'series-x')]
     [string]$Console = 'series-s',
-    [int]$CardBudget = 4300,
-    [int]$StreamBudget = 1600,
+    [int]$CardBudget = 4200,
+    [int]$StreamBudget = 1400,
     [int]$Workers = 6,
     [switch]$SkipToIIS,
     [switch]$NoXeSSFG,
@@ -69,7 +69,7 @@ $saved = @{}
 foreach ($key in @(
     'LARP_CACHE_DIR', 'LARP_DATA_DIR', 'LARP_AMBIENT', 'LARP_AMBIENT_SHADE',
     'LARP_AMBIENT_AIR', 'LARP_AMBIENT_SPECULAR', 'LARP_MIP_BIAS',
-    'LARP_CARD_COPIES_MB', 'LARP_TEX_BLOCK_MB'
+    'LARP_CARD_COPIES_MB', 'LARP_MAPPED_WINDOWS_MB', 'LARP_TEX_BLOCK_MB'
 )) {
     $val = [Environment]::GetEnvironmentVariable($key, 'Process')
     if (-not [string]::IsNullOrEmpty($val)) { $saved[$key] = $val }
@@ -116,7 +116,8 @@ $defaults = [ordered]@{
     LARP_KEPT_MIPS_MB      = '64'
     LARP_MIP_BIAS          = 'auto-soft'
     LARP_TEX_BLOCK_MB      = '16'
-    LARP_CARD_COPIES_MB    = '256'
+    LARP_CARD_COPIES_MB    = '192'
+    LARP_MAPPED_WINDOWS_MB = '128'
     LARP_LOG               = 'info'
 }
 foreach ($k in $defaults.Keys) {
@@ -140,7 +141,7 @@ if ($SkipToIIS) {
 Write-Host '=== VODKA GTX 1660 (DXR Tier 1.0) ===' -ForegroundColor Cyan
 Write-Host "  Game   : $gameExe"
 Write-Host "  Profile: $Console | CardBudget: ${CardBudget} MiB | StreamBudget: ${StreamBudget} MiB"
-Write-Host "  Flags  : LARP_RT=off, card_copies=256MB, tex_block=16MB, mip_bias=auto-soft, workers=$Workers"
+Write-Host "  Flags  : LARP_RT=off, card_copies=192MB, mapped_win=128MB, tex_block=16MB, mip_bias=auto-soft, workers=$Workers"
 Write-Host ''
 
 Push-Location $root

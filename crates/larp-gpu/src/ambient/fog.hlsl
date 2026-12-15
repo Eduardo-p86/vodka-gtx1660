@@ -43,8 +43,8 @@ void composite(uint3 at : SV_DispatchThreadID) {
     float before = max(dot(prior.rgb, LUMA), 0.0);
     float added = dot(current.rgb, LUMA) - before;
     float base = max(cells[3 * CELLS + 1].z, 0.004);
-    float allowance = level * (0.09 * base + 0.055 * before);
-    float amount = saturate(0.30 * level);
+    float allowance = level * (0.065 * base + 0.045 * before);
+    float amount = saturate(0.22 * level);
     if (added > 0.0) amount *= allowance / max(allowance + amount * added, 1e-6);
     // Alpha carries the corresponding luminance blend on this pass.
     fogged[at.xy] = lerp(prior, current, lerp(1.0, amount, indoor));
@@ -60,7 +60,7 @@ void diffusion(uint3 at : SV_DispatchThreadID) {
     float indoor = interior((at.xy + 0.5) / float2(width, height));
     if (indoor <= 0.0) return;
     float w = blur_weight[at.xy];
-    float cap = 0.15 * level;
+    float cap = 0.11 * level;
     if (w > 0.0) blur_weight[at.xy] = lerp(w, w * cap / max(cap + w, 1e-6), indoor);
 }
 #endif
