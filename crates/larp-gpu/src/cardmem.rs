@@ -548,7 +548,9 @@ fn placement_cap(budget: u64, upscaler: bool) -> u64 {
 /// Whether Ray Reconstruction or frame generation is on, so takes card
 /// memory of its own ([`placement_cap`]).
 fn upscaler_on() -> bool {
-    crate::rr::ready() || crate::dlssfg::generated_each() > 0
+    // XeSS FG owns the swap chain and bypasses dlssfg's counter. Only
+    // reserve its headroom once the Intel swap chain actually presents.
+    crate::rr::ready() || crate::dlssfg::generated_each() > 0 || crate::xefg::presents()
 }
 
 fn placement_room() -> u64 {

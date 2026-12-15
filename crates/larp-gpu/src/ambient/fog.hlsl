@@ -25,10 +25,14 @@ RWTexture2D<float4> fogged : register(u0);
 [numthreads(8, 8, 1)]
 void composite(uint3 at : SV_DispatchThreadID) {
     if (at.x >= width || at.y >= height) return;
-    float indoor = interior((at.xy + 0.5) / float2(width, height));
-    if (indoor <= 0.0) return;
+    if (cells[3 * CELLS + 1].x >= 0.90) return;
     float4 prior = input_image.Load(int3(at.xy, 0));
     float4 current = fogged[at.xy];
+    // Indirect dispatches can touch only a few tiles. Do not write
+    // untouched pixels back or change their half-float representation.
+    if (all(asuint(prior) == asuint(current))) return;
+    float indoor = interior((at.xy + 0.5) / float2(width, height));
+    if (indoor <= 0.0) return;
     if (any((asuint(prior.rgb) & 0x7f800000u) == 0x7f800000u)) return;
     if (any((asuint(current.rgb) & 0x7f800000u) == 0x7f800000u)) {
         fogged[at.xy] = prior;
@@ -39,7 +43,7 @@ void composite(uint3 at : SV_DispatchThreadID) {
     float before = max(dot(prior.rgb, LUMA), 0.0);
     float added = dot(current.rgb, LUMA) - before;
     float base = max(cells[3 * CELLS + 1].z, 0.004);
-    float allowance = level * (0.14 * base + 0.075 * before);
+    float allowance = level * (0.09 * base + 0.055 * before);
     float amount = saturate(0.30 * level);
     if (added > 0.0) amount *= allowance / max(allowance + amount * added, 1e-6);
     // Alpha carries the corresponding luminance blend on this pass.

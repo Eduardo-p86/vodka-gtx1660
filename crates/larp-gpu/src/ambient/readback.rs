@@ -41,8 +41,14 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
     let blue = (11 << 6) | (16 << 17) | (19 << 27);
     let surface = Surface::default();
 
-    for (sky, backlit) in [(false, false), (true, false), (false, true)] {
-        eprintln!("scene sky={sky}, backlit={backlit}");
+    for (sky, backlit, opening) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, true, true),
+        (true, false, true),
+    ] {
+        eprintln!("scene sky={sky}, backlit={backlit}, opening={opening}");
         let list = host.new_list()?;
         let cmd = &list.list;
         let (upload, ptr) = host
@@ -52,7 +58,19 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
         // SAFETY: the upload mapping covers SIZE plus a zeroed history for this case.
         unsafe {
             let pixels = std::slice::from_raw_parts_mut(ptr.cast::<u32>(), SIZE as usize / 4);
-            pixels[..FULL].fill(if sky { 0 } else { 0.05f32.to_bits() });
+            pixels[..FULL].fill(if sky && !opening {
+                0
+            } else {
+                0.05f32.to_bits()
+            });
+            if opening {
+                // Identical weighted sky share (26%) in two scenes. A
+                // doorway under a ceiling, then a clear view over the roof.
+                let top = if sky { 0 } else { 120 };
+                for y in top..top + 200 {
+                    pixels[y * 1280 + 240..y * 1280 + 1040].fill(0);
+                }
+            }
             for (i, probe) in pixels[FULL..2 * FULL].iter_mut().enumerate() {
                 *probe = if i % 2 == 0 { 0 } else { u32::MAX };
             }
@@ -118,7 +136,8 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 for y in 225..405 {
                     let left = y * 1280 + 160;
                     scene[left..left + 320].fill(grey(20));
-                    distances[left..left + 320].fill(0);
+                    // The glass itself can report depth at ten metres.
+                    distances[left..left + 320].fill(if opening { 0.01f32.to_bits() } else { 0 });
                 }
             }
             // A warm shaft crossing a dark silhouette. The second half
@@ -265,7 +284,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             // threshold because adapter clocks and queue load vary.
             let desc = D3D12_QUERY_HEAP_DESC {
                 Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
-                Count: 8,
+                Count: 10,
                 NodeMask: 0,
             };
             // SAFETY: stamps stays alive until the fence completes. The first
@@ -301,6 +320,21 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             assert!(snapshot.finish(&list));
             change(&haze, uav, source);
             copy(&haze, EDGE_DEPTH + FP16_WORDS, true);
+            // Replay the later blend over the corrected image, once per
+            // layout. Preserve pixels outside its tiles and lit signs.
+            for (index, role) in [Role::Scatter, Role::ScatterIndirect]
+                .into_iter()
+                .enumerate()
+            {
+                change(&haze, source, uav);
+                let snapshot = fog::Fog::begin(&list, role, haze.clone()).unwrap();
+                change(&haze, uav, dest);
+                copy(&haze, AFTER, false);
+                change(&haze, dest, uav);
+                assert!(snapshot.finish(&list));
+                change(&haze, uav, source);
+                copy(&haze, EDGE_DEPTH + FP16_WORDS + (3 + index) * STRIP, true);
+            }
             // Exercise the per-cell air depth separately from the fog blend.
             change(&haze, source, dest);
             copy(&haze, BEFORE, false);
@@ -368,6 +402,16 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 }
                 cmd.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 7);
                 cmd.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 4, 4, &back, 32);
+                // An empty indirect tile list still incurs a snapshot
+                // and a comparison. Keep this cost separate from fog.
+                cmd.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 8);
+                for _ in 0..REPEATS {
+                    let snapshot =
+                        fog::Fog::begin(&list, Role::ScatterIndirect, scene.clone()).unwrap();
+                    assert!(snapshot.finish(&list));
+                }
+                cmd.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 9);
+                cmd.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 8, 2, &back, 64);
             }
         }
         list.close();
@@ -391,8 +435,8 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             if stamps.is_some()
                 && let Some(hz) = host.graphics_timestamp_frequency()
             {
-                let ticks = std::slice::from_raw_parts(mapped.cast::<u64>(), 8);
-                for (name, pair) in ["surface", "fog", "ambient", "reflections"]
+                let ticks = std::slice::from_raw_parts(mapped.cast::<u64>(), 10);
+                for (name, pair) in ["surface", "fog", "ambient", "reflections", "scatter-empty"]
                     .into_iter()
                     .zip(ticks.chunks_exact(2))
                 {
@@ -403,7 +447,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 }
             }
             let end = if filtered.is_some() {
-                EDGE_DEPTH + FP16_WORDS + 3 * STRIP
+                EDGE_DEPTH + FP16_WORDS + 5 * STRIP
             } else {
                 SCENE
             };
@@ -420,6 +464,20 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             let (rgba, air) = rgba.split_at(FP16_WORDS);
             let (haze, mask) = air.split_at(STRIP);
             let (mask, scattering) = mask.split_at(STRIP);
+            let (scattering, late) = scattering.split_at(STRIP);
+            for pass in late.chunks_exact(STRIP) {
+                assert_eq!(pass[0], 0);
+                assert_eq!(pass[12], grey(10));
+                assert_eq!(pass[56], warm);
+                if sky {
+                    assert_eq!(pass[22], warm);
+                } else {
+                    assert!(
+                        (grey(10)..grey(13)).contains(&pass[22]),
+                        "late glare returned"
+                    );
+                }
+            }
             assert_eq!(scattering[0], 0);
             if sky {
                 assert_eq!(scattering[40], grey(12));
@@ -488,6 +546,16 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             assert_eq!(p[72], grey(14), "moderate daylight was changed");
             assert_eq!(p[13], p[74], "window changed at a depth edge");
             assert_eq!(p[75], p[74], "zero-depth sky left a seam");
+            if backlit {
+                assert!(
+                    p[78] & 2047 > (grey(10) & 2047) + 30,
+                    "backlit subject too dark"
+                );
+                assert!(
+                    p[74] < (grey(15) | (8 << 22)),
+                    "window exceeds 10x room brightness"
+                );
+            }
             assert_eq!(p[76], warm);
             assert_eq!(p[77], blue);
             if sky {

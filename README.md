@@ -14,6 +14,7 @@ GPUs below DXR Tier 1.1 (such as GTX 1660 6 GB) lack `D3D12_RAYTRACING_TIER_1_1`
 
 Key modifications in this repository:
 
+- **GTX 1660 revision 5** uses overhead depth to distinguish a large doorway under a ceiling from open sky. It checks two later scattering passes for excess light over silhouettes, accounts for glass in the backlight estimate and protects more VRAM for active XeSS frame generation on tight budgets. The extra scattering checks have a GPU cost. Results depend on which passes the game runs.
 - **GTX 1660 revision 4** softens intense white daylight seen through doors and windows from indoors. It keeps the view brighter than nearby surfaces and applies a small shadow lift when a bright opening is in view. It also reduces light added by fog over dark subjects. The window filter runs on HDR input before XeSS or FSR. It cannot recover detail already clipped by the game. The lighting shaders reuse depth weights and rotate the same eight occlusion samples with a single sine and cosine pair per pixel.
 - **GTX 1660 revision 3** limits excessive fog and diffusion blur indoors. It compares the scene before and after the fog blend, so it can recover contrast on silhouettes while preserving light sources that were already in the image. It also checks two wider rings of pixels at similar depth to catch clusters of white specks on fabric and door frames. The brightness limit follows the middle range of the current HDR image. The fog correction runs independently of the XeSS/FSR surface filter.
 - **GTX 1660 revision 2** filters the HDR scene before XeSS or FSR builds its frame history. It checks nearby pixels at similar depths to remove isolated white specks on surfaces such as bedding and door frames. A separate brightness limit softens large cool-white patches indoors. The filter skips distant views and fades out as more sky becomes visible. It requires ambient estimation, HDR and inverted depth. Native rendering without XeSS or FSR retains revision 1's lighting changes.
@@ -37,12 +38,12 @@ Key modifications in this repository:
 
 ## Quick Start (Windows x64)
 
-**Upgrading from R1, R2 or R3** — Close VODKA, back up `vodka.exe` and replace just that file from the R4 ZIP. Keep the existing launcher, settings and shaders. Look for `FogComposite` and `Diffusion` in the log for the two fog passes and `indoor surface filter before upscaling` for the HDR filter.
+**Upgrading from R1–R4** — Close VODKA, back up `vodka.exe` and replace just that file from the R5 ZIP. Keep your settings, shaders and custom launcher. Use the R5 launcher for the optional lighting log.
 
-1. Download **`vodka-gtx1660-v0.7.0-r4-win64.zip`** and **`SHA256SUMS.txt`** from [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
+1. Download **`vodka-gtx1660-v0.7.0-r5-win64.zip`** and **`SHA256SUMS.txt`** from [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r4-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -59,7 +60,8 @@ Key modifications in this repository:
    - `-Console series-s` (default, recommended for 6 GB VRAM) or `-Console series-x`
    - `-CardBudget 4300` / `-StreamBudget 1600` / `-Workers 6`
    - `-SkipToIIS` (passes `-skipToIIS` to the title)
-   - `-NoXeSSFG` (R4 launcher only) disables XeSS frame generation for one run when `frame_generator = xess`. It leaves the upscaler, resolution and saved settings alone. The displayed FPS can drop because it excludes generated frames. This switch does not affect FSR or DLSS frame generation.
+   - `-NoXeSSFG` disables XeSS frame generation for one run when `frame_generator = xess`. It leaves the upscaler, resolution and saved settings alone. The displayed FPS can drop because it excludes generated frames. This switch does not affect FSR or DLSS frame generation.
+   - `-LightingLog` creates a local `lighting-*.log` next to `vodka.exe` when a lighting pass runs. Each pass appears once. Look for `FogComposite`, `Scatter` or `ScatterIndirect`, `Diffusion` and `Surface`. The log contains technical pass information only. It does not record frames or upload data.
 
 > **Important Note on Official VODKA Launcher Updates:**
 > If you also have the upstream VODKA GUI launcher installed and it prompts you to update to `v0.7.1`, **click "Later"**. Installing an upstream update overwrites `vodka.exe` with an official binary that does not contain this DXR Tier 1.0 / GTX 1660 lighting fix.
@@ -68,13 +70,13 @@ Key modifications in this repository:
 
 ## Início Rápido (Português BR)
 
-**Para atualizar da R1, R2 ou R3** — Feche o VODKA, guarde uma cópia do `vodka.exe` atual e substitua apenas esse arquivo pelo do ZIP da R4. Continue usando o mesmo `launch-gtx1660.ps1`. Não é preciso trocar as configurações nem apagar o cache.
+**Para atualizar da R1 até a R4** — Feche o VODKA, guarde uma cópia do `vodka.exe` atual e substitua apenas esse arquivo pelo do ZIP da R5. Mantenha suas configurações, seus shaders e seu launcher personalizado. O launcher da R5 inclui a opção de registrar os filtros usados.
 
-A R4 suaviza o branco excessivo nas janelas e portas vistas de dentro, clareia levemente as sombras em contraluz e reduz a luz que a névoa acrescenta sobre personagens. O filtro preserva diferenças de brilho que ainda existem na imagem HDR. Ele não recupera detalhes que o jogo já transformou em branco uniforme. A iluminação reutiliza cálculos de profundidade e mantém as oito amostras de oclusão por pixel.
+A R5 usa a distância até o teto para distinguir uma porta grande de uma vista a céu aberto. Ela corrige o excesso de luz em duas etapas posteriores de névoa, considera janelas com vidro ao clarear personagens em contraluz e limita o brilho de áreas externas vistas de dentro. O filtro não recupera detalhes que o jogo já transformou em branco uniforme.
 
-Procure `FogComposite` e `Diffusion` no log para conferir as duas etapas da névoa. A mensagem `indoor surface filter before upscaling` indica que o filtro de superfícies entrou em ação antes do XeSS ou FSR. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
+Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r4-win64.zip`** e **`SHA256SUMS.txt`** na aba [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-win64.zip`** e **`SHA256SUMS.txt`** na aba [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -85,7 +87,9 @@ Procure `FogComposite` e `Diffusion` no log para conferir as duas etapas da név
    ```powershell
    .\launch-gtx1660.ps1 -GameDir "C:\Caminho\Para\O\Jogo"
    ```
-   Se você usa `frame_generator = xess`, acrescente `-NoXeSSFG` ao comando do launcher da R4 para desligar a geração de quadros XeSS só nessa sessão. O FPS exibido pode cair porque passa a contar apenas os quadros renderizados. A opção mantém a resolução e a qualidade do XeSS e não afeta a geração de quadros FSR ou DLSS.
+   Se você usa `frame_generator = xess`, acrescente `-NoXeSSFG` ao comando para desligar a geração de quadros XeSS só nessa sessão. O FPS exibido pode cair porque passa a contar apenas os quadros renderizados. A opção mantém a resolução e a qualidade do XeSS e não afeta a geração de quadros FSR ou DLSS.
+
+   A opção `-LightingLog` cria um arquivo local `lighting-*.log` ao lado de `vodka.exe` quando um filtro de iluminação é usado. Procure `FogComposite`, `Scatter` ou `ScatterIndirect`, `Diffusion` e `Surface`. Cada etapa aparece uma vez. O registro contém apenas dados técnicos, sem capturas de tela ou envio pela internet.
 6. Se usar o launcher oficial do VODKA e aparecer pedido de atualização para `v0.7.1`, **clique em "Later"**, pois atualizar sobrescreve o `vodka.exe` corrigido.
 
 ---
@@ -99,7 +103,7 @@ Procure `FogComposite` e `Diffusion` no log para conferir as duas etapas da név
 | `LARP_AMBIENT_SHADE=1.2,0.7` | Sets crease shading strength and radius in metres. |
 | `LARP_AMBIENT_AIR=1.0` | Scales the indoor fog, scattering and diffusion limits. Set to `off` to leave these passes untouched. |
 | `LARP_AMBIENT_SPECULAR=0.45` | Scales stand-in reflection intensity (lower avoids glowing indoor eyes/floors/glass). |
-| `LARP_CARD_COPIES_MB=256` | Caps title memory copies in VRAM (`64–1024 MiB`, auto `256 MiB` on `< 6 GiB` GPUs). |
+| `LARP_CARD_COPIES_MB=256` | Caps optional GPU buffer mirrors. The overlay's title memory copies total also includes other allocations and can exceed this value. |
 | `LARP_TEX_BLOCK_MB=16` | Sets D3D12MA streamed-texture heap block size (auto `16 MiB` on `< 6 GiB` GPUs). |
 | `LARP_MIP_BIAS=auto-soft` | Applies `log2(render/display)` mip bias during upscaling (XeSS/FSR) for cleaner foliage/hair. |
 | `LARP_SHADER_REPLACE=<dir>` | Overrides the replacement shader directory (must keep `tier10/` inside). |
@@ -123,7 +127,7 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.4-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.5-portable
 cargo build --locked --release -p larp
 ```
 

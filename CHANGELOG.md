@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0-gtx1660.5] - 2026-12-15
+
+- Kept indoor lighting active under a nearby ceiling when a broad opening fills the middle of the screen. Adjusted the daylight limit and shadow lift for backlit subjects behind glass.
+- Checked the output layout of direct and indirect diffusion passes before filtering their scene colour. Skipped writes to untouched tiles and left auxiliary textures and heat haze alone.
+- Included active XeSS frame generation in the existing VRAM headroom policy for optional copies.
+- Added the optional `-LightingLog` launcher switch, plus D3D12 tests for covered and open views with the same amount of visible sky, repeated light scattering and the cost of an empty scattering dispatch.
+
 ## [0.7.0-gtx1660.4] - 2026-12-15
 
 - Added a gradual brightness limit for distant white daylight viewed from indoors. Kept moderate daylight and coloured lights separate from the repair of nearby highlights.

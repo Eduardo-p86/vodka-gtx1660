@@ -9,12 +9,26 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 
 pub(super) const SOURCE: &str = include_str!("fog.hlsl");
 
-pub(crate) fn binding(role: Role) -> Option<(u8, u32)> {
+/// Exact UAV offsets in root table 1. The two scattering variants read and
+/// update the first image and write two separate downsampled auxiliaries.
+pub(crate) fn bindings(role: Role) -> Option<&'static [u32]> {
     match role {
-        Role::FogComposite => Some((1, 48)),
-        Role::Diffusion => Some((1, 16)),
+        Role::FogComposite => Some(&[48]),
+        Role::Scatter => Some(&[72, 88, 96]),
+        Role::ScatterIndirect => Some(&[80, 96, 104]),
+        Role::Diffusion => Some(&[16]),
         _ => None,
     }
+}
+
+pub(crate) fn output(
+    role: Role,
+    actual: impl Iterator<Item = Option<(u8, u32)>>,
+) -> Option<(u8, u32)> {
+    let expected = bindings(role)?;
+    actual
+        .eq(expected.iter().map(|&offset| Some((1, offset))))
+        .then_some((1, expected[0]))
 }
 
 fn eligible(role: Role, d: &D3D12_RESOURCE_DESC) -> bool {
@@ -29,7 +43,7 @@ fn eligible(role: Role, d: &D3D12_RESOURCE_DESC) -> bool {
         return false;
     }
     match role {
-        Role::FogComposite => matches!(
+        Role::FogComposite | Role::Scatter | Role::ScatterIndirect => matches!(
             d.Format,
             DXGI_FORMAT_R11G11B10_FLOAT | DXGI_FORMAT_R16G16B16A16_FLOAT
         ),
@@ -83,7 +97,7 @@ impl Fog {
         if !eligible(role, &d) || !typed_access(device, d.Format) {
             return None;
         }
-        let original = if role == Role::FogComposite {
+        let original = if role != Role::Diffusion {
             static SNAPSHOTS: OnceLock<surface::Scratch> = OnceLock::new();
             let saved = SNAPSHOTS.get_or_init(Default::default).target(
                 device,
@@ -132,10 +146,17 @@ mod tests {
 
     #[test]
     fn fog_bindings_do_not_match_other_outputs() {
-        assert_eq!(binding(Role::FogComposite), Some((1, 48)));
-        assert_eq!(binding(Role::Diffusion), Some((1, 16)));
-        assert_eq!(binding(Role::Air), None);
-        assert_eq!(binding(Role::ScreenSpace), None);
+        let at = |role, offsets: &[u32]| output(role, offsets.iter().map(|&o| Some((1, o))));
+        assert_eq!(at(Role::FogComposite, &[48]), Some((1, 48)));
+        assert_eq!(at(Role::Diffusion, &[16]), Some((1, 16)));
+        assert_eq!(at(Role::Scatter, &[72, 88, 96]), Some((1, 72)));
+        assert_eq!(at(Role::ScatterIndirect, &[80, 96, 104]), Some((1, 80)));
+        assert_eq!(at(Role::Scatter, &[72, 80, 88, 96]), None);
+        assert_eq!(at(Role::Scatter, &[72, 96, 88]), None);
+        assert_eq!(at(Role::ScatterIndirect, &[80]), None);
+        assert_eq!(output(Role::Diffusion, [Some((0, 16))].into_iter()), None);
+        assert_eq!(bindings(Role::Air), None);
+        assert_eq!(bindings(Role::ScreenSpace), None);
     }
 
     #[test]

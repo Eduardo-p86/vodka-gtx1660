@@ -18,6 +18,8 @@ Number of subrender pipeline workers (default: 6).
 Pass -skipToIIS to the title executable to skip directly to the Initial Interactive Screen.
 .PARAMETER NoXeSSFG
 Disable XeSS frame generation for this run when frame_generator is xess. Keeps upscaling and settings.ini unchanged.
+.PARAMETER LightingLog
+Record the first use of each lighting pass in a new local file next to vodka.exe.
 .EXAMPLE
 .\launch-gtx1660.ps1 -GameDir "D:\Games\XboxSeriesTitle" -SkipToIIS
 #>
@@ -30,7 +32,8 @@ param(
     [int]$StreamBudget = 1600,
     [int]$Workers = 6,
     [switch]$SkipToIIS,
-    [switch]$NoXeSSFG
+    [switch]$NoXeSSFG,
+    [switch]$LightingLog
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,6 +64,7 @@ if (Get-Process -Name 'vodka' -ErrorAction SilentlyContinue) {
 }
 
 $priorXeSSFG = $env:LARP_XESS_FG
+$priorLightingLog = $env:LARP_LOG_LIGHTING
 $saved = @{}
 foreach ($key in @(
     'LARP_CACHE_DIR', 'LARP_DATA_DIR', 'LARP_AMBIENT', 'LARP_AMBIENT_SHADE',
@@ -141,6 +145,10 @@ Write-Host ''
 
 Push-Location $root
 try {
+    if ($LightingLog) {
+        $env:LARP_LOG_LIGHTING = Join-Path $root ('lighting-{0}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+        Write-Host "Lighting pass log  $env:LARP_LOG_LIGHTING"
+    }
     if ($NoXeSSFG) {
         $env:LARP_XESS_FG = '0'
         Write-Host 'XeSS frame generation disabled for this run. FSR and DLSS frame generation are unaffected.'
@@ -148,5 +156,6 @@ try {
     & $exe @runArgs
 } finally {
     if ($NoXeSSFG) { $env:LARP_XESS_FG = $priorXeSSFG }
+    if ($LightingLog) { $env:LARP_LOG_LIGHTING = $priorLightingLog }
     Pop-Location
 }

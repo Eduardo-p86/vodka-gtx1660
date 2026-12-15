@@ -253,14 +253,6 @@ impl Surface {
             })
             .as_ref()?;
         let out = self.scratch.target(device, list.compute, rgb, size)?;
-        static STARTED: std::sync::Once = std::sync::Once::new();
-        STARTED.call_once(|| {
-            tracing::info!(
-                ?size,
-                format = rgb.0,
-                "indoor surface filter before upscaling"
-            )
-        });
         let srv = |format| D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: format,
             ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -305,6 +297,11 @@ impl Surface {
             super::uav_barrier(cmd, &pass.cells);
             cmd.ResourceBarrier(&[transition(&out, WRITE, READ)]);
         }
+        static STARTED: std::sync::Once = std::sync::Once::new();
+        STARTED.call_once(|| {
+            tracing::info!(?size, format = rgb.0, "indoor surface filter before upscaling");
+            super::note_pass(format_args!("Surface {}x{} format={} flags={flags:#x}", size[0], size[1], rgb.0));
+        });
         Some(out)
     }
 }

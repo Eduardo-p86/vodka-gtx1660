@@ -51,7 +51,7 @@
 //! `LARP_AMBIENT_SPECULAR=<share>` sets the reflection stand-in scale (default [`REFLECTED`]).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, Once, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -62,6 +62,21 @@ use crate::host::{HostList, host};
 mod surface;
 pub(crate) use surface::Surface;
 pub(crate) mod fog;
+
+// Optional, bounded confirmation of what the active renderer actually
+// submitted. No frame data, game paths or per-frame disk writes.
+fn note_pass(line: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    static LOG: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+    let file = LOG.get_or_init(|| {
+        let path = std::env::var_os("LARP_LOG_LIGHTING")?;
+        std::fs::File::create_new(path).ok().map(Mutex::new)
+    });
+    if let Some(file) = file {
+        let mut out = file.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = writeln!(out, "{line} xess_fg={}", crate::xefg::presents());
+    }
+}
 
 /// Programs of the title the stand-in follows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -85,6 +100,9 @@ pub(crate) enum Role {
     AirProbe,
     /// The full-resolution, in-place blend of scene colour with atmospheric light.
     FogComposite,
+    /// A later diffusion/inscattering blend. Only the first UAV is scene colour.
+    Scatter,
+    ScatterIndirect,
     /// Scalar weight for the later diffusion blur.
     Diffusion,
 }
@@ -102,6 +120,10 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::ScreenSpace)
     } else if variant(container, b"CS_ApplyCombinedDeferred_") || variant(container, b"CS_ApplyCombinedDeferredAddFogMod_") {
         Some(Role::FogComposite)
+    } else if has(b"CS_ApplyDiffusionInScattering_4d282595_Wrapped") {
+        Some(Role::Scatter)
+    } else if has(b"CS_IndirectApplyDiffusionInScattering_c909c675_Wrapped") {
+        Some(Role::ScatterIndirect)
     } else if variant(container, b"CS_GenerateDiffusionMask_") {
         Some(Role::Diffusion)
     } else if has(b"CS_SpatialFilterAlpha") || has(b"CS_GatherAndShadeAlpha_Fallback") {
@@ -364,11 +386,11 @@ void place(uint3 at : SV_DispatchThreadID) {
     }
     cells[CELLS + 1 + at.y * CX + at.x] = float4(p, w);
 }
-groupshared float3 s_sky[64];
+groupshared float4 s_sky[64];
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
 void enclosure(uint gi : SV_GroupIndex) {
-    float3 acc = 0;
+    float4 acc = 0;
     for (uint i = gi; i < CELLS; i += 64) {
         uint cy = i / CX;
         float2 zz = cells[2 * CELLS + 1 + i].xy;
@@ -376,7 +398,10 @@ void enclosure(uint gi : SV_GroupIndex) {
         float sky = smoothstep(80.0, 180.0, zz.y) * smoothstep(15.0, 45.0, zz.x);
         // Average in sqrt space so a window in a dark room does not set
         // the highlight limit for every other surface in the room.
-        acc += float3(sky * wgt, wgt, sqrt(max(dot(cells[i].rgb, LUMA), 0.0)));
+        // A doorway can fill the centre of the screen while the top is
+        // still a nearby ceiling. Require coverage at all four taps.
+        float roof = cy < 3 ? 1.0 - smoothstep(8.0, 22.0, zz.y) : 0.0;
+        acc += float4(sky * wgt, wgt, sqrt(max(dot(cells[i].rgb, LUMA), 0.0)), roof);
     }
     s_sky[gi] = acc;
     GroupMemoryBarrierWithGroupSync();
@@ -387,6 +412,8 @@ void enclosure(uint gi : SV_GroupIndex) {
     }
     if (gi == 0) {
         float share = s_sky[0].x / max(s_sky[0].y, 1e-6);
+        float roof = smoothstep(0.45, 0.90, s_sky[0].w / (3.0 * CX));
+        share *= 1.0 - 0.92 * roof * (1.0 - smoothstep(0.25, 0.50, share));
         float now = smoothstep(0.05, 0.22, share);
         float4 was = cells[3 * CELLS + 1];
         float rate = now > was.x ? 0.18 : 0.06;
@@ -927,8 +954,8 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     let (level, constant) = match (set(), role) {
         (Set::Off, _) => return false,
         // Volumetric fog capping uses room radiance from KEEP.
-        (Set::Constant(_), Role::Miss | Role::ScreenSpace | Role::Radiance | Role::Air | Role::AirProbe | Role::FogComposite | Role::Diffusion) => return false,
-        (_, Role::FogComposite | Role::Diffusion) => match air_cap() {
+        (Set::Constant(_), role) if role != Role::Resolve => return false,
+        (_, Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::Diffusion) => match air_cap() {
             Some(scale) => (scale, 0.0f32),
             None => return false,
         },
@@ -946,7 +973,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     };
     // The estimate needs a frame's light first. The screen and air passes
     // also need place/enclosure populated by Resolve.
-    let needs_enclosure = matches!(role, Role::ScreenSpace | Role::Air | Role::AirProbe | Role::FogComposite | Role::Diffusion);
+    let needs_enclosure = matches!(role, Role::ScreenSpace | Role::Air | Role::AirProbe) || fog::bindings(role).is_some();
     if role != Role::Radiance && (needs_enclosure || constant == 0.0) && !KEPT.load(Ordering::Relaxed) {
         return false;
     }
@@ -958,32 +985,17 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     let is_3d = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
     let depth_format = match (role, &seen) {
         (Role::Radiance | Role::ScreenSpace | Role::Air | Role::AirProbe | Role::Diffusion, _) => None,
-        (Role::FogComposite, Some(d)) if d.Format == of.Format && d.Width == of.Width && d.Height == of.Height => Some(d.Format),
-        (Role::FogComposite, _) => return false,
+        (Role::FogComposite | Role::Scatter | Role::ScatterIndirect, Some(d))
+            if d.Format == of.Format && d.Width == of.Width && d.Height == of.Height => Some(d.Format),
+        (Role::FogComposite | Role::Scatter | Role::ScatterIndirect, _) => return false,
         (_, Some(d)) => match depth_read(d.Format) {
             Some(f) => Some(f),
             None => return false,
         },
         (_, None) => return false,
     };
-    static SAID: Mutex<[u32; 8]> = Mutex::new([0; 8]);
-    {
-        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-        let said = &mut said[role as usize];
-        if *said < 2 {
-            *said += 1;
-            tracing::info!(
-                ?role,
-                width = of.Width,
-                height = of.Height,
-                depth = of.DepthOrArraySize,
-                format = of.Format.0,
-                level,
-                constant,
-                "a stand-in for the indirect light"
-            );
-        }
-    }
+    const ROLE_COUNT: usize = Role::Diffusion as usize + 1;
+    static SAID: [Once; ROLE_COUNT] = [const { Once::new() }; ROLE_COUNT];
     let Some(host) = host() else {
         return false;
     };
@@ -1086,8 +1098,8 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
             Role::ScreenSpace => {
                 run(&pass.screen, of.Width.div_ceil(8) as u32, of.Height.div_ceil(8), 1, image);
             }
-            Role::FogComposite | Role::Diffusion => {
-                let pso = if role == Role::FogComposite { &pass.composite } else { &pass.diffusion };
+            Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::Diffusion => {
+                let pso = if role == Role::Diffusion { &pass.diffusion } else { &pass.composite };
                 run(pso, of.Width.div_ceil(8) as u32, of.Height.div_ceil(8), 1, image);
             }
             Role::Air | Role::AirProbe => {
@@ -1107,6 +1119,13 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
             }
         }
     }
+    SAID[role as usize].call_once(|| {
+        tracing::info!(
+            ?role, width = of.Width, height = of.Height, depth = of.DepthOrArraySize,
+            format = of.Format.0, level, constant, "a stand-in for the indirect light"
+        );
+        note_pass(format_args!("{role:?} {}x{}x{} format={} level={level}", of.Width, of.Height, of.DepthOrArraySize, of.Format.0));
+    });
     true
 }
 
@@ -1176,6 +1195,10 @@ mod tests {
         assert_eq!(role(b"CS_ApplyCombinedDeferred_1e5750b4_Wrapped"), Some(Role::FogComposite));
         assert_eq!(role(b"CS_ApplyCombinedDeferredAddFogMod_1e5750b4_Wrapped"), Some(Role::FogComposite));
         assert_eq!(role(b"CS_GenerateDiffusionMask_9c2d450c_Wrapped"), Some(Role::Diffusion));
+        assert_eq!(role(b"CS_ApplyDiffusionInScattering_4d282595_Wrapped"), Some(Role::Scatter));
+        assert_eq!(role(b"CS_IndirectApplyDiffusionInScattering_c909c675_Wrapped"), Some(Role::ScatterIndirect));
+        assert_eq!(role(b"CS_ApplyDiffusionInScattering_HeatHaze_4d282595_Wrapped"), None);
+        assert_eq!(role(b"CS_IndirectApplyDiffusionInScattering_ffffffff_Wrapped"), None);
         assert_eq!(role(b"CS_ApplyCombinedDeferredWater_1e5750b4_Wrapped"), None);
         assert_eq!(role(b"CS_ProcessTransmittanceVolume_bdc109a3_Wrapped"), None);
         assert_eq!(role(b"..CS_ProcessTransmittanceVolume_bdc109a3_Wrapped.."), None);

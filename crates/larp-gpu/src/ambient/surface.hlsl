@@ -21,6 +21,13 @@ float daylight(float3 rgb) {
          * smoothstep(0.28, 0.60, min(rgb.r, low) / max(peak, 1e-5));
 }
 
+// Glass can warm the exterior light. A strongly coloured bulb or sign
+// still has a much weaker smallest channel than transmitted daylight.
+float window_white(float3 rgb) {
+    float peak = max(rgb.r, max(rgb.g, rgb.b));
+    return smoothstep(0.30, 0.70, min(rgb.r, min(rgb.g, rgb.b)) / max(peak, 1e-5));
+}
+
 // Screen radiance and the pre-exposed HDR scene can differ by several
 // stops. Measure the current scene, ignoring sky and far windows. The
 // band around the median resists a large white patch without jumping by
@@ -40,9 +47,12 @@ void measure(uint3 tid : SV_GroupThreadID, uint i : SV_GroupIndex) {
     float y = dot(rgb, LUMA);
     if (!invalid_color(rgb) && y > 1e-6) {
         uint bin = (uint)clamp(round(2.0 * log2(y)) + 40.0, 0.0, 63.0);
-        if (depth.Load(int3(p, 0)) > 0.003) {
+        float z = depth.Load(int3(p, 0));
+        if (z > 0.003) {
             InterlockedAdd(histogram[bin], 1);
-        } else if (daylight(rgb) > 0.5) {
+        }
+        // A glass pane or a sunlit terrace may have its own depth.
+        if (z < 0.033 && window_white(rgb) > 0.5) {
             InterlockedAdd(openings[bin], 1);
         }
     }
@@ -118,8 +128,10 @@ void filter_color(int2 p, inout float3 rgb, float4 room, float2 exposure) {
     float base = exposure.x;
     float y = dot(rgb, LUMA);
     if (exposure.y > 0.0 && y < base) {
-        // Multiplicative fill preserves black and fades away at the room median.
-        rgb *= 1.0 + 0.38 * indoor * exposure.y * (1.0 - smoothstep(0.0, base, y));
+        // Lift a backlit subject without raising black or flattening the
+        // middle tones. Keep the curve monotone even at full strength.
+        float shadow = saturate(1.0 - y / base);
+        rgb *= 1.0 + 1.55 * indoor * exposure.y * shadow * shadow;
         return;
     }
     // Low and middle tones do not need a neighbourhood search.
@@ -131,8 +143,8 @@ void filter_color(int2 p, inout float3 rgb, float4 room, float2 exposure) {
     float3 distant = rgb;
     if (near_surface < 1.0 && y > 4.0 * base) {
         float excess = y - 4.0 * base;
-        float range = 9.0 * base;
-        float strength = indoor * daylight(rgb);
+        float range = 5.0 * base;
+        float strength = indoor * window_white(rgb);
         if (strength > 0.0) {
             float limited = 4.0 * base + excess * range / (range + strength * excess);
             distant *= limited / y;

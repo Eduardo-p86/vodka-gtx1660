@@ -5154,7 +5154,7 @@ impl State {
                 self.mark_replay_needed(false);
             }
         } else if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
-            && crate::ambient::fog::binding(role).is_none()
+            && crate::ambient::fog::bindings(role).is_none()
             && crate::ambient::on()
             && self.ambient(list, p, role)
         {
@@ -5162,17 +5162,14 @@ impl State {
         }
     }
 
-    /// Only the two known, single-output fog programs are eligible. Do
-    /// not substitute another UAV if a descriptor is missing.
+    /// Validate the whole output layout before taking a colour snapshot.
     fn begin_fog(&self, list: &HostList, p: &HostPipeline) -> Option<crate::ambient::fog::Fog> {
         let stage = p.stages.first()?;
         let role = stage.shader.ambient?;
-        let (slot, offset) = crate::ambient::fog::binding(role)?;
-        let mut outputs = stage.translated().used.iter().filter(|u| u.kind == ResourceType::Uav);
-        let out = outputs.next()?;
-        if outputs.next().is_some() || out.root != RootType::Table || (out.slot, out.table_offset_dwords) != (slot, offset) {
-            return None;
-        }
+        crate::ambient::fog::bindings(role)?;
+        let outputs = stage.translated().used.iter().filter(|u| u.kind == ResourceType::Uav)
+            .map(|u| (u.root == RootType::Table).then_some((u.slot, u.table_offset_dwords)));
+        let (slot, offset) = crate::ambient::fog::output(role, outputs)?;
         let &Root::Table(table) = self.roots_ref(true).get(usize::from(slot))? else { return None };
         let view = crate::descriptor::view(table + u64::from(offset) * 4)?;
         let View::Unordered(resource, _, desc) = crate::descriptor::host::placed_texture(&view).unwrap_or(view) else { return None };
@@ -5321,10 +5318,10 @@ impl State {
                 };
                 found
             }
-            Role::ScreenSpace | Role::Air | Role::AirProbe | Role::FogComposite | Role::Diffusion => unreachable!("handled separately"),
+            Role::ScreenSpace | Role::Air | Role::AirProbe | Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::Diffusion => unreachable!("handled separately"),
         };
         let depth = match role {
-            Role::Radiance | Role::ScreenSpace | Role::Air | Role::AirProbe | Role::FogComposite | Role::Diffusion => None,
+            Role::Radiance | Role::ScreenSpace | Role::Air | Role::AirProbe | Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::Diffusion => None,
             Role::Resolve => {
                 let fits = |d: &D3D12_RESOURCE_DESC| {
                     crate::ambient::depth_read(d.Format).is_some() && (d.Width, d.Height) == (of.Width, of.Height)
