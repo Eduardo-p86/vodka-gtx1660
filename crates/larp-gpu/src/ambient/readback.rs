@@ -34,7 +34,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
     const AFTER: usize = BEFORE + STRIP;
     const MASK: usize = AFTER + STRIP;
     const TRANSITION: usize = EDGE_DEPTH + FP16_WORDS + 7 * STRIP;
-    const SIZE: u64 = ((TRANSITION + FULL) * 4) as u64;
+    const SIZE: u64 = ((TRANSITION + FULL + STRIP) * 4) as u64;
     const REPEATS: u32 = 16;
     const CENTER: usize = FULL / 2 + 640;
     const FLOOR: usize = 450 * 1280 + 800;
@@ -49,7 +49,9 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
         (false, true, false),
         (false, true, true),
         (true, false, true),
+        (true, true, false),
     ] {
+        let porch = sky && backlit;
         eprintln!("scene sky={sky}, backlit={backlit}, opening={opening}");
         let list = host.new_list()?;
         let cmd = &list.list;
@@ -143,13 +145,20 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                     scene[row + 799..=row + 801].fill(grey(18));
                 }
             }
-            if backlit {
-                // A bright doorway covers 16 of 256 exposure samples.
+            if backlit && opening {
+                // Broad doorway with glass at ten metres.
                 for y in 225..405 {
                     let left = y * 1280 + 160;
                     scene[left..left + 320].fill(grey(20));
-                    // The glass itself can report depth at ten metres.
-                    distances[left..left + 320].fill(if opening { 0.01f32.to_bits() } else { 0 });
+                    distances[left..left + 320].fill(0.01f32.to_bits());
+                }
+            } else if backlit {
+                // Small clerestory or open horizon under a nearby awning.
+                let (top, width) = if porch { (225, 960) } else { (45, 120) };
+                for y in top..top + 90 {
+                    let left = y * 1280 + 160;
+                    scene[left..left + width].fill(grey(20));
+                    distances[left..left + width].fill(0);
                 }
             }
             // A warm shaft crossing a dark silhouette. The second half
@@ -461,6 +470,18 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 change(&mixed, read, source);
                 copy(&mixed, TRANSITION, true);
                 change(&mixed, source, read);
+                // The same doorway history must not feed the full-strength
+                // light shaft back into shaded pixels on a late fog blend.
+                change(&haze, source, dest);
+                copy(&haze, BEFORE, false);
+                change(&haze, dest, uav);
+                let snapshot = fog::Fog::begin(&list, Role::ScatterIndirect, haze.clone()).unwrap();
+                change(&haze, uav, dest);
+                copy(&haze, AFTER, false);
+                change(&haze, dest, uav);
+                assert!(snapshot.finish(&list));
+                change(&haze, uav, source);
+                copy(&haze, TRANSITION + FULL, true);
             }
         }
         list.close();
@@ -503,7 +524,8 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             let data =
                 std::slice::from_raw_parts(mapped.cast::<u32>().add(FULL), end - FULL).to_vec();
             let mixed = if filtered.is_some() && backlit && opening {
-                std::slice::from_raw_parts(mapped.cast::<u32>().add(TRANSITION), FULL).to_vec()
+                std::slice::from_raw_parts(mapped.cast::<u32>().add(TRANSITION), FULL + STRIP)
+                    .to_vec()
             } else {
                 Vec::new()
             };
@@ -592,10 +614,19 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 p[23] & 2047,
                 cleaned[1280] & 2047
             );
-            assert_eq!(p[0], if sky { grey(20) } else { grey(12) });
-            if backlit {
+            let open = sky && !porch;
+            assert_eq!(p[0], if open { grey(20) } else { grey(12) });
+            if backlit && !sky {
+                eprintln!(
+                    "foreground red bits={:x}, distant white={:x}",
+                    p[78] & 2047,
+                    p[74] & 2047
+                );
                 assert!((grey(11) + 1..grey(12)).contains(&p[5]));
-                assert!((grey(10) + 1..grey(11)).contains(&p[78]));
+                assert!(
+                    (grey(11)..grey(12)).contains(&p[78]),
+                    "dark subject stayed below half the room median"
+                );
                 assert_eq!(p[160], grey(12), "midtones changed");
             } else {
                 assert_eq!(p[5], grey(11));
@@ -607,15 +638,12 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             assert_eq!(p[72], grey(14), "moderate daylight was changed");
             assert_eq!(p[13], p[74], "window changed at a depth edge");
             assert_eq!(p[75], p[74], "zero-depth sky left a seam");
-            if backlit {
+            if backlit && !sky {
                 assert!(
                     p[78] & 2047 > (grey(10) & 2047) + 30,
                     "backlit subject too dark"
                 );
-                assert!(
-                    p[74] < (grey(15) | (8 << 22)),
-                    "window exceeds 10x room brightness"
-                );
+                assert!(p[74] < grey(15), "window exceeds 8x room brightness");
             }
             assert_eq!(p[76], warm);
             assert_eq!(p[77], blue);
@@ -631,7 +659,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             assert_eq!(p[33], warm, "warm light was changed");
             assert_eq!(p[53], blue, "saturated blue light was changed");
             assert_eq!(p[63], cleaned[1280], "cluster repair crossed a depth edge");
-            if sky {
+            if open {
                 assert_eq!(p[43], cool);
                 assert_eq!(cleaned[1280], grey(18));
                 assert_eq!(p[23], grey(18));
@@ -642,7 +670,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             }
             assert_eq!(
                 cleaned[FLOOR],
-                if sky { grey(18) } else { grey(12) },
+                if open { grey(18) } else { grey(12) },
                 "oblique floor cluster survived indoors"
             );
             if backlit && opening && !sky {
@@ -667,6 +695,15 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 assert_eq!(mixed[CENTER + 76], warm);
                 assert_eq!(mixed[CENTER + 77], blue);
                 assert_eq!(mixed[CENTER + 79], 0);
+                let mist = &mixed[FULL..];
+                eprintln!("partial doorway shaft red bits={:x}", mist[22] & 2047);
+                assert!(
+                    (grey(10)..grey(13)).contains(&mist[22]),
+                    "late fog restored the light shaft"
+                );
+                assert_eq!(mist[0], 0);
+                assert_eq!(mist[12], grey(10));
+                assert_eq!(mist[56], warm);
             }
         }
         let (lo, hi) = diffuse

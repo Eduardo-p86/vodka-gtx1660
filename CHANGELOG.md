@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.2] - 2026-12-16
+
+- Meter 1,024 HDR samples in one compute group to catch small bright windows. Lift nearby backlit shadows while preserving black, midtones and colour ratios.
+- Limit bright outliers on nearby surfaces below an overhang when a bright horizon is visible. Keep the distant outdoor view intact.
+- Limit added fog light after calculating the indoor blend weight. This stops bright shafts from returning over shaded pixels in a partly open doorway.
+- Extend D3D12 readback coverage with a small high window, a covered terrace and a late scattering pass during a doorway transition.
+
 ## [0.7.0-gtx1660.5-native.1] - 2026-12-15
 
 - Check the runtime replacement DXIL during D3D12 shader preparation, including Tier 1.0 variants and replacements with their own interfaces. Keep the translation cache independent of replacement files.

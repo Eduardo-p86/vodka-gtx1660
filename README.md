@@ -8,7 +8,13 @@ Licensed under **GNU GPL-3.0-or-later** ([LICENSE](LICENSE)).
 
 ---
 
-## Native shader preparation test / Teste de preparação de shaders
+## Native Test 2 — Indoor lighting / Iluminação interna
+
+**EN** This build reads smaller bright openings and lifts nearby backlit shadows. It limits excess light from late fog passes and treats nearby reflection spikes under an awning separately from the distant sky. The synthetic checks cover a small high window, a covered terrace and a doorway transition. They do not predict the frame rate in a specific location.
+
+**PT-BR** A versão de teste 2 detecta janelas menores e clareia as sombras próximas em contraluz. Ela limita o excesso de luz da névoa e trata os reflexos próximos sob uma cobertura sem escurecer o céu distante. Os testes simulam uma janela alta, uma varanda coberta e a passagem por uma porta. O FPS ainda precisa ser medido dentro do jogo.
+
+## Native shader preparation / Preparação de shaders
 
 **EN** The x64 title still runs through VODKA. It translates Xbox GPU programs to PC DXIL and the graphics driver compiles them for the selected D3D12 adapter. This test uses the same replacement programs as gameplay when checking pipelines. It also applies the window brightness curve after blending nearby surfaces with distant light. Resolution and image quality presets stay unchanged.
 
@@ -62,10 +68,10 @@ Key modifications in this repository:
 
 **Testing alongside R5** — Extract the test ZIP into its own folder. Keep your current installation and settings for comparison.
 
-1. Download **`vodka-gtx1660-v0.7.0-r5-native.1-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.1).
+1. Download **`vodka-gtx1660-v0.7.0-r5-native.2-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.2).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.1-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.2-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -98,7 +104,7 @@ A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (i
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.1-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.1).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.2-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.2).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -150,7 +156,7 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.1-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.2-portable
 cargo build --locked --release -p larp
 ```
 
