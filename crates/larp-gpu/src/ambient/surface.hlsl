@@ -124,39 +124,7 @@ void repair_cluster(int2 p, float z, float y, float base, float cool, inout floa
     rgb = lerp(rgb, local, mix * cool);
 }
 
-void filter_color(int2 p, inout float3 rgb, float4 room, float2 exposure) {
-    if (invalid_color(rgb)) { rgb = 0.0; return; }
-    // Stop immediately on an outdoor cut even while the probe history settles.
-    float indoor = 1.0 - smoothstep(0.15, 0.90, max(room.x, room.y));
-    if (room.w <= 0.0 || indoor < 0.01) return;
-    float base = exposure.x;
-    float y = dot(rgb, LUMA);
-    if (exposure.y > 0.0 && y < base) {
-        // Lift a backlit subject without raising black or flattening the
-        // middle tones. Keep the curve monotone even at full strength.
-        float shadow = saturate(1.0 - y / base);
-        rgb *= 1.0 + 1.70 * indoor * exposure.y * shadow * shadow;
-        return;
-    }
-    // Low and middle tones do not need a neighbourhood search.
-    if (y <= 1.5 * base) return;
-    float z = depth.Load(int3(p, 0));
-    // Reversed Z, nominal near plane 0.1 m. Window glass panes and sunlit terraces (z < 0.036, >2.8 m)
-    // still get daylight compression while skipping neighbourhood inpainting below 16..40 m.
-    float near_surface = smoothstep(0.0025, 0.00625, z);
-    float opening_view = 1.0 - smoothstep(0.020, 0.036, z);
-    float3 distant = rgb;
-    if (opening_view > 0.0 && y > 4.0 * base) {
-        float excess = y - 4.0 * base;
-        float range = 4.5 * base;
-        float strength = indoor * opening_view * window_white(rgb);
-        if (strength > 0.0) {
-            float limited = 4.0 * base + excess * range / (range + strength * excess);
-            distant *= limited / y;
-        }
-    }
-    if (near_surface <= 0.0) { rgb = distant; return; }
-
+float3 nearby(int2 p, float3 rgb, float y, float z, float base, float opening_view) {
     float3 sum = 0.0;
     float weights = 0.0;
     uint count = 0, support = 0;
@@ -198,18 +166,43 @@ void filter_color(int2 p, inout float3 rgb, float4 room, float2 exposure) {
         float range = base * 1.35;
         float limit = knee + excess * range / (range + excess);
         result *= lerp(1.0, limit / lum, neutral * (1.0 - 0.65 * opening_view));
-        lum = dot(result, LUMA);
     }
-    if (opening_view > 0.0 && lum > 4.0 * base) {
-        float excess = lum - 4.0 * base;
-        float range = 4.5 * base;
-        float strength = opening_view * window_white(result);
-        if (strength > 0.0) {
-            float limited = 4.0 * base + excess * range / (range + strength * excess);
-            result *= limited / lum;
-        }
+    return result;
+}
+
+void filter_color(int2 p, inout float3 rgb, float4 room, float2 exposure) {
+    if (invalid_color(rgb)) { rgb = 0.0; return; }
+    // Stop immediately on an outdoor cut even while the probe history settles.
+    float indoor = 1.0 - smoothstep(0.15, 0.90, max(room.x, room.y));
+    if (room.w <= 0.0 || indoor < 0.01) return;
+    float base = exposure.x;
+    float y = dot(rgb, LUMA);
+    if (exposure.y > 0.0 && y < base) {
+        // Lift a backlit subject without raising black or flattening the middle tones.
+        float shadow = saturate(1.0 - y / base);
+        rgb *= 1.0 + 1.70 * indoor * exposure.y * shadow * shadow;
+        return;
     }
-    rgb = lerp(distant, lerp(rgb, result, indoor), near_surface);
+    if (y <= 1.5 * base) return;
+    float z = depth.Load(int3(p, 0));
+    float near_surface = smoothstep(0.0025, 0.00625, z);
+    float opening_view = 1.0 - smoothstep(0.020, 0.036, z);
+    if (near_surface > 0.0) {
+        float3 repaired = nearby(p, rgb, y, z, base, opening_view);
+        rgb = lerp(rgb, repaired, near_surface * indoor);
+    }
+    // A glass pane has depth even when it shows the same sky as an open door.
+    // Compress once, after the geometry blend. Blending unbounded HDR back
+    // afterwards made panes flash white whenever the room was partly open.
+    if (opening_view <= 0.0) return;
+    float lum = dot(rgb, LUMA);
+    float excess = lum - 4.0 * base;
+    if (excess <= 0.0) return;
+    float strength = indoor * opening_view * window_white(rgb);
+    if (strength <= 0.0) return;
+    float range = 4.5 * base;
+    float limited = 4.0 * base + excess * range / (range + strength * excess);
+    rgb *= limited / lum;
 }
 
 [RootSignature(RS)]

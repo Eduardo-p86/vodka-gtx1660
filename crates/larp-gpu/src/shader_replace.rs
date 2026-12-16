@@ -821,6 +821,44 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
     Ok(with)
 }
 
+/// A replacement made with all effects enabled would undo the user's
+/// post-processing options. Share this decision with offline PSO checks.
+pub(crate) fn keep_stripped(container: &[u8], hash: &str, stage: &str) -> bool {
+    has(hash, stage) && crate::shader_cache::postfx_strips(container).any()
+}
+
+/// Select the program used by gameplay after the ordinary cache lookup.
+/// Keep replacement DXIL out of the cache so changing adapters or removing
+/// a replacement does not change the original translation.
+pub fn for_pipeline_check(
+    container: &[u8],
+    hash: &str,
+    translation: Result<HostShader, String>,
+) -> Result<(HostShader, Option<&'static Path>), String> {
+    match translation {
+        Ok(mut host) => {
+            let path = stage_name(host.stage)
+                .filter(|stage| !keep_stripped(container, hash, stage))
+                .and_then(|stage| apply(hash, stage, &mut host));
+            Ok((host, path))
+        }
+        Err(error) => {
+            // A replacement with its own interface can also cover a program
+            // which the translator cannot emit. Never submit an empty stub.
+            let fallback = || {
+                let c = Container::parse(container).ok()?;
+                let programs = larp_shader::native_programs(c.part(FourCC::DXIL)?.data).ok()?;
+                let native = programs.iter().find(|p| stage_name(p.stage).is_some())?;
+                let stage = stage_name(native.stage)?;
+                let mut host = without_translation(hash, stage, native)?;
+                let path = apply(hash, stage, &mut host)?;
+                Some((host, Some(path)))
+            };
+            fallback().ok_or(error)
+        }
+    }
+}
+
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.1] - 2026-12-15
+
+- Check the runtime replacement DXIL during D3D12 shader preparation, including Tier 1.0 variants and replacements with their own interfaces. Keep the translation cache independent of replacement files.
+- Add `--prepare-mode replacements` for a targeted driver check and `--settings` to read screen effects from an existing profile.
+- Apply the daylight curve once after blending near surfaces. Add a D3D12 readback test for bright glass and distant sky while crossing a doorway.
+- Use the shared exponent bits directly for RGB9E5 lighting, keeping the same sample count and render size.
+
 ## [0.7.0-gtx1660.5] - 2026-12-15
 
 - Fixed the indoor fog correction on the diffusion/inscattering passes. It now targets the full-resolution scene colour (table 1 offset 88 for direct dispatches and 96 for indirect ones) instead of a half-resolution auxiliary texture. It also covers the `HeatHaze` variants that the game runs even with heat haze off.

@@ -343,8 +343,7 @@ impl Shader {
                 // replacement's, as it was: there is no translation to leave them out of.
                 let stripped = !without
                     && done.is_ok()
-                    && crate::shader_cache::postfx_strips(&self.container).any()
-                    && crate::shader_replace::has(&self.hash, self.stage);
+                    && crate::shader_replace::keep_stripped(&self.container, &self.hash, self.stage);
                 if stripped {
                     tracing::info!(
                         stage = self.stage,

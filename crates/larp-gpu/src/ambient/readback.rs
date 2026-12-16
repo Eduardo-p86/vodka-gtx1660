@@ -33,7 +33,8 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
     const STRIP: usize = 64 * 8;
     const AFTER: usize = BEFORE + STRIP;
     const MASK: usize = AFTER + STRIP;
-    const SIZE: u64 = ((MASK + STRIP) * 4) as u64;
+    const TRANSITION: usize = EDGE_DEPTH + FP16_WORDS + 7 * STRIP;
+    const SIZE: u64 = ((TRANSITION + FULL) * 4) as u64;
     const REPEATS: u32 = 16;
     const CENTER: usize = FULL / 2 + 640;
     const FLOOR: usize = 450 * 1280 + 800;
@@ -53,7 +54,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
         let list = host.new_list()?;
         let cmd = &list.list;
         let (upload, ptr) = host
-            .upload_buffer(Pool::Diagnostics, SIZE + CELL_BYTES)
+            .upload_buffer(Pool::Diagnostics, SIZE + CELL_BYTES + 16)
             .unwrap();
         let back = host.read_back_buffer(Pool::Diagnostics, SIZE).unwrap();
         // SAFETY: the upload mapping covers SIZE plus a zeroed history for this case.
@@ -170,6 +171,10 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 air[i + 2 * STRIP] = if x < 16 { 0 } else { 1.0f32.to_bits() };
             }
             ptr.add(SIZE as usize).write_bytes(0, CELL_BYTES as usize);
+            // A partially open view, e.g. recent sky history while entering a bar.
+            ptr.add((SIZE + CELL_BYTES) as usize)
+                .cast::<[f32; 4]>()
+                .write_unaligned([0.50, 0.14, 0.125, 1.0]);
             upload.Unmap(0, None);
             cmd.ResourceBarrier(&[transition(&pass.cells, D3D12_RESOURCE_STATE_COMMON, dest)]);
             cmd.CopyBufferRegion(&pass.cells, 0, &upload, SIZE, CELL_BYTES);
@@ -430,12 +435,39 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 cmd.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 9);
                 cmd.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 8, 2, &back, 64);
             }
+            if backlit && opening {
+                // Repeat the identical glass/sky test with partial indoor weight.
+                // SAFETY: the extra float4 is in the upload allocation above.
+                change(&pass.cells, uav, dest);
+                unsafe {
+                    cmd.CopyBufferRegion(
+                        &pass.cells,
+                        (3 * CELLS + 1) * 16,
+                        &upload,
+                        SIZE + CELL_BYTES,
+                        16,
+                    );
+                }
+                change(&pass.cells, dest, uav);
+                change(&scene, uav, dest);
+                copy(&scene, SCENE, false);
+                change(&scene, dest, read);
+                change(&depth, read, dest);
+                copy(&depth, EDGE_DEPTH, false);
+                change(&depth, dest, read);
+                let mixed = surface
+                    .filter(&list, 0x29, &scene, &depth, [1280, 720])
+                    .unwrap();
+                change(&mixed, read, source);
+                copy(&mixed, TRANSITION, true);
+                change(&mixed, source, read);
+            }
         }
         list.close();
 
         // SAFETY: resources and list outlive fence completion. Read only the
         // contiguous regions written by the copies above.
-        let result = unsafe {
+        let (result, transition_pixels) = unsafe {
             let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
             host.run_own(cmd, &fence, 1)?;
             let start = Instant::now();
@@ -470,8 +502,13 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             };
             let data =
                 std::slice::from_raw_parts(mapped.cast::<u32>().add(FULL), end - FULL).to_vec();
+            let mixed = if filtered.is_some() && backlit && opening {
+                std::slice::from_raw_parts(mapped.cast::<u32>().add(TRANSITION), FULL).to_vec()
+            } else {
+                Vec::new()
+            };
             back.Unmap(0, Some(&D3D12_RANGE::default()));
-            data
+            (data, mixed)
         };
         let (diffuse, rest) = result.split_at(FULL);
         let (miss, rest) = rest.split_at(HALF);
@@ -505,7 +542,10 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 // 2 m from the camera gives a cap near 0.0044. A missing
                 // depth weight or the unscaled outdoor cap falls outside it.
                 assert!((grey(7)..grey(8)).contains(&scattering[40]));
-                assert!(alpha_sky[40] < grey(10), "indoor alpha sky fallback stayed bright");
+                assert!(
+                    alpha_sky[40] < grey(10),
+                    "indoor alpha sky fallback stayed bright"
+                );
             }
             let blur = f32::from_bits(mask[22]);
             eprintln!(
@@ -611,6 +651,22 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                     glass > grey(14) && glass < grey(16),
                     "glass doorway window daylight not compressed into detail range: {glass:#x}"
                 );
+                let mixed = &transition_pixels;
+                let pane = mixed[300 * 1280 + 320];
+                let far = mixed[CENTER + 74];
+                eprintln!(
+                    "partial doorway red bits: glass={:x}, sky={:x}",
+                    pane & 2047,
+                    far & 2047
+                );
+                assert!((grey(14)..grey(16)).contains(&far));
+                assert!(
+                    (grey(14)..grey(16)).contains(&pane),
+                    "glass reintroduced raw HDR"
+                );
+                assert_eq!(mixed[CENTER + 76], warm);
+                assert_eq!(mixed[CENTER + 77], blue);
+                assert_eq!(mixed[CENTER + 79], 0);
             }
         }
         let (lo, hi) = diffuse

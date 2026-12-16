@@ -8,6 +8,28 @@ Licensed under **GNU GPL-3.0-or-later** ([LICENSE](LICENSE)).
 
 ---
 
+## Native shader preparation test / Teste de preparação de shaders
+
+**EN** The x64 title still runs through VODKA. It translates Xbox GPU programs to PC DXIL and the graphics driver compiles them for the selected D3D12 adapter. This test uses the same replacement programs as gameplay when checking pipelines. It also applies the window brightness curve after blending nearby surfaces with distant light. Resolution and image quality presets stay unchanged.
+
+**PT-BR** O executável x64 continua usando o VODKA. Ele traduz os shaders do Xbox para DXIL de PC e o driver compila o resultado para a placa selecionada no Direct3D 12. Este teste usa as mesmas substituições do jogo ao verificar os shaders e controla o brilho da janela depois de misturar as superfícies próximas com a luz externa. A resolução e os ajustes de qualidade ficam como estavam.
+
+### Optional offline check / Verificação opcional sem abrir o jogo
+
+With an existing profile, run from the extracted folder. Com um perfil existente, execute na pasta extraída. Adjust both paths for your installation. Ajuste os dois caminhos para a sua instalação.
+
+```powershell
+$game = 'D:\Games\XboxSeriesTitle'
+$env:LARP_CACHE_DIR = "$env:APPDATA\app.skuza.vodka\cache"
+$env:LARP_DATA_DIR = "$env:APPDATA\app.skuza.vodka\data"
+$ini = "$env:LARP_DATA_DIR\7952987A\settings.ini"
+.\vodka.exe prepare-shaders --prepare-mode replacements --settings $ini "$game\shaders.rpf"
+```
+
+`replacements` warms the translation cache and checks only replacement pipelines. `full` also checks other translated programs. The optional `--settings` reads the existing screen effects without saving changes. Pipeline checks use stand-in graphics stages where required. They do not measure in-game frame rates.
+
+`replacements` prepara o cache e verifica apenas os programas substitutos. `full` também verifica os outros programas traduzidos. A opção `--settings` lê os efeitos sem salvar alterações. Alguns testes usam etapas gráficas simuladas e não medem os FPS no jogo.
+
 ## What Was Changed (vs. VODKA 0.7.0)
 
 GPUs below DXR Tier 1.1 (such as GTX 1660 6 GB) lack `D3D12_RAYTRACING_TIER_1_1` inline `RayQuery` support. On upstream VODKA 0.7.0, replacement shaders that use ray queries are rejected by D3D12 with `0x80070057`, leaving diffuse indirect lighting and reflections broken or pitch black.
@@ -32,18 +54,18 @@ Key modifications in this repository:
   - Bundled 64 pre-compiled DXR Tier 1.0 replacement shaders (`shaders/tier10/*.dxil`).
   - Updated `shader_replace.rs` to select `tier10/` variants when `!host_queries` and strip unsupported RTAS / structure-walk root signature bindings (`is_rtas_slot`, `SLOT_MEMORY`, `SLOT_FAULTS`, `SLOT_RT_COUNTS`, `is_positions_slot`, `USER_RTAS`).
   - Wired `shaders/tier10/` copying and staging directly into `apps/larp/build.rs`.
-- **`scripts/launch-gtx1660.ps1`, `scripts/settings-gtx1660.ini` & `scripts/package-gtx1660.ps1`**: Portable launch script configured for 6 GB / DXR Tier 1.0 GPUs (`LARP_RT=off`, `LARP_AMBIENT_AIR=1.0`, `LARP_MIP_BIAS=auto-soft`, `LARP_CARD_COPIES_MB=256`, `LARP_TEX_BLOCK_MB=16`, `--console series-s`, `--card-budget 4300`, `--stream-budget 1600`, `LARP_KEPT_MIPS_MB=64`, while preserving explicit caller env overrides), plus a ready-to-use `settings-gtx1660.ini` preset (**Intel XeSS 3.0 Quality** + **Turing hardware VRS**) and reproducible ZIP packager.
+- **`scripts/launch-gtx1660.ps1`, `scripts/settings-gtx1660.ini` & `scripts/package-gtx1660.ps1`**: Portable launch script configured for 6 GB / DXR Tier 1.0 GPUs (`LARP_RT=off`, `LARP_AMBIENT_AIR=1.0`, `LARP_MIP_BIAS=auto-soft`, `LARP_CARD_COPIES_MB=192`, `LARP_TEX_BLOCK_MB=16`, `--console series-s`, `--card-budget 4200`, `--stream-budget 1400`, `LARP_KEPT_MIPS_MB=64`, while preserving explicit caller env overrides), plus a ready-to-use `settings-gtx1660.ini` preset (**Intel XeSS 3.0 Quality** + **Turing hardware VRS**) and reproducible ZIP packager.
 
 ---
 
 ## Quick Start (Windows x64)
 
-**Upgrading from R1–R4** — Close VODKA, back up `vodka.exe` and replace just that file from the R5 ZIP. Keep your settings, shaders and custom launcher. Use the R5 launcher for the optional lighting log.
+**Testing alongside R5** — Extract the test ZIP into its own folder. Keep your current installation and settings for comparison.
 
-1. Download **`vodka-gtx1660-v0.7.0-r5-win64.zip`** and **`SHA256SUMS.txt`** from [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
+1. Download **`vodka-gtx1660-v0.7.0-r5-native.1-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.1).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.1-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -70,13 +92,13 @@ Key modifications in this repository:
 
 ## Início Rápido (Português BR)
 
-**Para atualizar da R1 até a R4** — Feche o VODKA, guarde uma cópia do `vodka.exe` atual e substitua apenas esse arquivo pelo do ZIP da R5. Mantenha suas configurações, seus shaders e seu launcher personalizado. O launcher da R5 inclui a opção de registrar os filtros usados.
+**Teste ao lado da R5** — Extraia o ZIP de teste em outra pasta. Mantenha a instalação e as configurações atuais para comparar as duas versões.
 
 A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (inclusive as variantes `HeatHaze`). Ela também limita a fumaça de partículas em ambientes internos e comprime a luz do dia vista pelo vidro. Além disso, remove pontos brilhantes do piso visto em ângulo, aumenta a luz indireta padrão para `1.05` e reserva VRAM desde o primeiro quadro em placas de 6 GB. A R5 também usa a distância até o teto para distinguir uma porta grande de uma vista a céu aberto. Ela corrige o excesso de luz em duas etapas posteriores de névoa, considera janelas com vidro ao clarear personagens em contraluz e limita o brilho de áreas externas vistas de dentro. O filtro não recupera detalhes que o jogo já transformou em branco uniforme.
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r5-win64.zip`** e **`SHA256SUMS.txt`** na aba [Releases](https://github.com/Eduardo-p86/vodka-gtx1660/releases/latest).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.1-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.1).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -128,7 +150,7 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.5-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.1-portable
 cargo build --locked --release -p larp
 ```
 

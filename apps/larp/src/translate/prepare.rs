@@ -19,15 +19,18 @@ pub enum PrepareMode {
     Fast,
     /// Also warm compute and shaders from previously drawn graphics pipelines.
     Balanced,
+    /// Warm all translations, but only check pipelines using replacement DXIL.
+    Replacements,
     /// Request a host pipeline for every successfully translated shader.
     Full,
 }
 
 impl PrepareMode {
-    fn wants_pipeline(self, stage: HwStage, drawn: bool) -> bool {
+    fn wants_pipeline(self, stage: HwStage, drawn: bool, replaced: bool) -> bool {
         match self {
             Self::Fast => false,
             Self::Balanced => matches!(stage, HwStage::Cs) || drawn,
+            Self::Replacements => replaced,
             Self::Full => true,
         }
     }
@@ -116,6 +119,9 @@ struct Stats {
     skipped: usize,
     pipelines: usize,
     failed_pipelines: usize,
+    replacements: usize,
+    tier10: usize,
+    recovered: usize,
     shader_time: Duration,
     pipeline_time: Duration,
     total: Option<usize>,
@@ -148,8 +154,10 @@ fn check_read(path: &std::path::Path, result: std::io::Result<()>) -> Result<()>
     if let Err(error) = result
         && error.kind() == std::io::ErrorKind::OutOfMemory
     {
-        return Err(anyhow::Error::new(error)
-            .context(format!("out of memory scanning shaders in {}", path.display())));
+        return Err(anyhow::Error::new(error).context(format!(
+            "out of memory scanning shaders in {}",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -237,19 +245,26 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
             while let Some((bytes, used)) = queue.take(&slots) {
                 let size = bytes.capacity();
                 let before = Instant::now();
-                let shader = d3d12x::warm_container(&bytes);
+                let raw = d3d12x::warm_container(&bytes);
+                let failed = raw.is_err();
+                let hash = pipelines.then(|| blake3::hash(&bytes).to_hex());
+                let id = hash.as_ref().map_or("", |hex| &hex[..16]);
+                let shader = if pipelines {
+                    d3d12x::shader_replace::for_pipeline_check(&bytes, id, raw)
+                } else {
+                    raw.map(|s| (s, None))
+                };
                 let shader_time = before.elapsed();
                 let mut pipeline_time = Duration::ZERO;
                 let mut made = None;
-                if let (Ok(shader), Some(device)) = (&shader, &device)
-                    && mode.wants_pipeline(shader.stage, used)
-                    && (!amd
-                        || !larp_gpu::pipeline::left_out_on_amd(
-                            &blake3::hash(&bytes).to_hex()[..16],
-                        ))
+                let mut error = None;
+                if let (Ok((shader, path)), Some(device)) = (&shader, &device)
+                    && mode.wants_pipeline(shader.stage, used, path.is_some())
+                    && (!amd || !larp_gpu::pipeline::left_out_on_amd(id))
                 {
                     let before = Instant::now();
-                    made = Some(check_pipeline(device, shader, &mut stubs).is_ok());
+                    error = check_pipeline(device, shader, &mut stubs).err();
+                    made = Some(error.is_none());
                     pipeline_time = before.elapsed();
                 }
                 drop(bytes);
@@ -257,6 +272,28 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
                 let mut s = lock(&stats);
                 s.done += 1;
                 s.skipped += usize::from(shader.is_err());
+                if let Ok((_, Some(path))) = &shader {
+                    s.replacements += 1;
+                    s.recovered += usize::from(failed);
+                    s.tier10 += usize::from(
+                        path.parent()
+                            .and_then(|p| p.file_name())
+                            .is_some_and(|n| n == "tier10"),
+                    );
+                }
+                if let Some(why) = error
+                    && s.failed_pipelines < 5
+                {
+                    eprintln!(
+                        "pipeline {id}: {}",
+                        why.lines()
+                            .next()
+                            .unwrap_or("")
+                            .chars()
+                            .take(180)
+                            .collect::<String>()
+                    );
+                }
                 s.record_pipeline(made);
                 s.shader_time += shader_time;
                 s.pipeline_time += pipeline_time;
@@ -306,6 +343,13 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
         );
     }
     let (hits, misses) = d3d12x::shader_cache_stats();
+    if pipelines {
+        let [_, refused, _] = d3d12x::shader_replace::counts();
+        println!(
+            "replacements {} selected ({} tier10, {} recovered, {refused} refused)",
+            s.replacements, s.tier10, s.recovered,
+        );
+    }
     println!(
         "timing       wall_ms={} scan_ms={} dedup_ms={} enqueue_ms={} shader_worker_ms={} pipeline_worker_ms={} workers={threads} mode={mode:?} history_ms={}",
         start.elapsed().as_millis(),
@@ -342,12 +386,14 @@ mod tests {
     #[test]
     fn modes_select_only_the_requested_host_work() {
         use PrepareMode::*;
-        assert!(!Fast.wants_pipeline(HwStage::Cs, true));
-        assert!(Balanced.wants_pipeline(HwStage::Cs, false));
-        assert!(Balanced.wants_pipeline(HwStage::Vs, true));
-        assert!(!Balanced.wants_pipeline(HwStage::Vs, false));
-        assert!(!Balanced.wants_pipeline(HwStage::Ms, false));
-        assert!(Full.wants_pipeline(HwStage::Ms, false));
+        assert!(!Fast.wants_pipeline(HwStage::Cs, true, true));
+        assert!(Balanced.wants_pipeline(HwStage::Cs, false, false));
+        assert!(Balanced.wants_pipeline(HwStage::Vs, true, false));
+        assert!(!Balanced.wants_pipeline(HwStage::Vs, false, true));
+        assert!(!Balanced.wants_pipeline(HwStage::Ms, false, false));
+        assert!(!Replacements.wants_pipeline(HwStage::Cs, true, false));
+        assert!(Replacements.wants_pipeline(HwStage::Ps, false, true));
+        assert!(Full.wants_pipeline(HwStage::Ms, false, false));
     }
 
     #[test]
@@ -362,11 +408,36 @@ mod tests {
         };
         assert!(parse(&[]).is_ok());
         assert!(parse(&["--pipelines"]).is_ok());
-        for mode in ["fast", "balanced", "full"] {
+        assert!(parse(&["--settings", "settings.ini", "--prepare-mode", "full"]).is_ok());
+        assert!(parse(&["--settings"]).is_err());
+        for mode in ["fast", "balanced", "replacements", "full"] {
             assert!(parse(&["--prepare-mode", mode, "--jobs", "8"]).is_ok());
         }
         assert!(parse(&["--prepare-mode", "unknown"]).is_err());
         assert!(parse(&["--prepare-mode", "fast", "--pipelines"]).is_err());
+    }
+
+    #[test]
+    fn offline_settings_do_not_create_a_missing_profile() {
+        let id = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("vodka-missing-{id}.ini"));
+        let err = larp_hle::settings::load_shader_settings(path.clone()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn missing_replacement_preserves_the_original_failure_or_bytecode() {
+        use d3d12x::shader_replace::for_pipeline_check;
+        // An invalid key cannot consult a process-global replacement folder.
+        let missing = "";
+        let err = for_pipeline_check(&[], missing, Err("unsupported".into())).err();
+        assert_eq!(err.as_deref(), Some("unsupported"));
+        let stub = host::stub_ps();
+        let expected = stub.dxil.clone();
+        let (shader, path) = for_pipeline_check(&[], missing, Ok(stub)).unwrap();
+        assert!(path.is_none());
+        assert_eq!(shader.dxil, expected);
     }
 
     #[test]
@@ -377,7 +448,10 @@ mod tests {
         check_read(path, Err(Error::from(ErrorKind::PermissionDenied))).unwrap();
         let err = check_read(path, Err(Error::from(ErrorKind::OutOfMemory))).unwrap_err();
         assert!(err.to_string().contains("large.rpf"));
-        assert_eq!(err.downcast_ref::<Error>().unwrap().kind(), ErrorKind::OutOfMemory);
+        assert_eq!(
+            err.downcast_ref::<Error>().unwrap().kind(),
+            ErrorKind::OutOfMemory
+        );
     }
 
     #[test]

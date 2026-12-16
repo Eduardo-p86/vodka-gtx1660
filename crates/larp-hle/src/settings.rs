@@ -429,6 +429,18 @@ pub fn load(path: PathBuf) {
             String::new()
         }
     };
+    apply_settings(path, text, false);
+}
+
+/// Offline translation needs the title's screen-effect switches before the first
+/// cache lookup. Never create defaults, install menu state or change other options.
+pub fn load_shader_settings(path: PathBuf) -> std::io::Result<()> {
+    let text = read_settings(&path)?.ok_or(std::io::ErrorKind::NotFound)?;
+    apply_settings(path, text, true);
+    Ok(())
+}
+
+fn apply_settings(path: PathBuf, text: String, shaders_only: bool) {
     let file = file::File::parse(&text);
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
@@ -484,7 +496,12 @@ pub fn load(path: PathBuf) {
     }
     for o in &mut opts {
         o.running = o.wanted;
-        ours(o.def.target, o.written());
+        if !shaders_only || matches!(o.def.target, Target::ScreenEffect(_)) {
+            ours(o.def.target, o.written());
+        }
+    }
+    if shaders_only {
+        return;
     }
     let set: Vec<String> = opts
         .iter()

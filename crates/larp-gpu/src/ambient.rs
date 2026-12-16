@@ -586,14 +586,19 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
 #ifdef RAISE
 RWTexture2D<uint> light : register(u0);
 float3 unpack(uint v) {
-    return float3(v & 511, (v >> 9) & 511, (v >> 18) & 511) * exp2(float(v >> 27) - 24.0);
+    // RGB9E5 has an integral shared exponent. All scale factors here
+    // are exact, normal float32 powers of two, including exponent zero.
+    float scale = asfloat(((v >> 27) + 103u) << 23);
+    return float3(v & 511, (v >> 9) & 511, (v >> 18) & 511) * scale;
 }
 uint pack(float3 c) {
     c = clamp(c, 0.0, 65408.0);
     float top = max(c.r, max(c.g, c.b));
-    int e = clamp(int(floor(log2(max(top, 1e-9)))) + 16, 0, 31);
-    float scale = exp2(float(24 - e));
-    if (top * scale >= 511.5) { e = min(e + 1, 31); scale = exp2(float(24 - e)); }
+    // floor(log2(top)) + 16 from the float exponent (bias 127).
+    // Preserve the carry when rounding the largest mantissa to 512.
+    uint e = max(asuint(top) >> 23, 111u) - 111u;
+    float scale = asfloat((151u - e) << 23);
+    if (top * scale >= 511.5) { e++; scale *= 0.5; }
     uint3 m = min(uint3(c * scale + 0.5), 511u);
     return m.r | (m.g << 9) | (m.b << 18) | (uint(e) << 27);
 }

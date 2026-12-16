@@ -151,6 +151,9 @@ enum Command {
     /// using the exact same host device limits and cache key as `larp run`.
     PrepareShaders {
         paths: Vec<PathBuf>,
+        /// Read the screen effects from an existing settings.ini, without changing it.
+        #[arg(long)]
+        settings: Option<PathBuf>,
         /// Also warm host D3D12 pipelines for each translated shader (alias for full).
         #[arg(long, conflicts_with = "prepare_mode")]
         pipelines: bool,
@@ -277,6 +280,7 @@ fn main() -> Result<()> {
         }
         Command::PrepareShaders {
             paths,
+            settings,
             pipelines,
             prepare_mode,
             jobs,
@@ -284,6 +288,10 @@ fn main() -> Result<()> {
             use translate::PrepareMode;
             // Include the faulting module in the launcher's current-run diagnostics.
             larp_loader::report_unhandled_crashes();
+            if let Some(path) = settings {
+                larp_hle::settings::load_shader_settings(path.clone())
+                    .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
+            }
             let mode = prepare_mode.unwrap_or(if pipelines { PrepareMode::Full } else { PrepareMode::Fast });
             translate::prepare_shaders(paths, mode, jobs)
         }
