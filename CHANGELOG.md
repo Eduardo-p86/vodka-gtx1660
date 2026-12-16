@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.3] - 2026-12-16
+
+- Extend the second sampling ring on broad highlights without adding taps. Weight partial repairs by reciprocal luminance to suppress bright leaks near doorways.
+- Detect streaks on shaded surfaces and keep cool-tinted daylight within the indoor highlight range.
+- Test fabric, floor streaks, wood grain and tinted glass on the D3D12 device.
+- Pass the requested XeSS frame generation multiplier through the portable launcher. Add an optional `-FullTextures` switch while retaining adaptive VRAM limits.
+
 ## [0.7.0-gtx1660.5-native.2] - 2026-12-16
 
 - Meter 1,024 HDR samples in one compute group to catch small bright windows. Lift nearby backlit shadows while preserving black, midtones and colour ratios.

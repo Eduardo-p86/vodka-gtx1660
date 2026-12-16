@@ -8,6 +8,16 @@ Licensed under **GNU GPL-3.0-or-later** ([LICENSE](LICENSE)).
 
 ---
 
+## Native Test 3 — Reflections and texture detail / Reflexos e texturas
+
+**EN** The filter checks a wider area on the same surface for bright patches on fabric. It reduces short bright streaks on shaded floors and glare through cool-tinted glass before upscaling. It leaves the original game archives untouched.
+
+For XeSS Quality with 2x frame generation, select XeSS, Quality and XeSS 2x in your profile. The launcher also accepts `LARP_XESS_FG=2`. Use `-FullTextures` to request the original texture detail for one run. Adaptive streaming can still reduce detail under memory pressure. This option can increase VRAM use and cause stuttering on cards with little headroom.
+
+**PT-BR** O filtro verifica uma área maior da mesma superfície ao procurar manchas claras no tecido. Ele reduz faixas de brilho em pisos na sombra e o clarão de vidros azulados antes de ampliar a imagem. Os arquivos originais do jogo ficam intactos.
+
+Para usar XeSS Quality com geração de quadros 2x, selecione XeSS, Quality e XeSS 2x no perfil. O iniciador também aceita `LARP_XESS_FG=2`. Use `-FullTextures` para pedir o detalhe original das texturas por uma sessão. O carregamento adaptativo ainda pode reduzir o detalhe quando a memória estiver cheia. A opção pode aumentar o uso de VRAM e causar travamentos breves em placas com pouca memória livre.
+
 ## Native Test 2 — Indoor lighting / Iluminação interna
 
 **EN** This build reads smaller bright openings and lifts nearby backlit shadows. It limits excess light from late fog passes and treats nearby reflection spikes under an awning separately from the distant sky. The synthetic checks cover a small high window, a covered terrace and a doorway transition. They do not predict the frame rate in a specific location.
@@ -68,10 +78,10 @@ Key modifications in this repository:
 
 **Testing alongside R5** — Extract the test ZIP into its own folder. Keep your current installation and settings for comparison.
 
-1. Download **`vodka-gtx1660-v0.7.0-r5-native.2-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.2).
+1. Download **`vodka-gtx1660-v0.7.0-r5-native.3-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.3).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.2-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.3-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -104,7 +114,7 @@ A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (i
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.2-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.2).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.3-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.3).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -156,7 +166,7 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.2-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.3-portable
 cargo build --locked --release -p larp
 ```
 

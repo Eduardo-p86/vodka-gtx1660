@@ -38,9 +38,13 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
     const REPEATS: u32 = 16;
     const CENTER: usize = FULL / 2 + 640;
     const FLOOR: usize = 450 * 1280 + 800;
+    const FABRIC: usize = 500 * 1280 + 400;
+    const THRESHOLD: usize = 560 * 1280 + 320;
+    const GRAIN: usize = 600 * 1280 + 500;
     let warm = (19 << 6) | (17 << 17) | (15 << 27);
     let cool = grey(18) | (8 << 22); // RGB 8, 8, 10
     let blue = (11 << 6) | (16 << 17) | (19 << 27);
+    let glass_tint = (19 << 6) | (19 << 17) | (32 << 11) | (20 << 27);
     let surface = Surface::default();
 
     for (sky, backlit, opening) in [
@@ -135,6 +139,9 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             ]);
             distances[CENTER + 72..CENTER + 78].fill(0.0001f32.to_bits());
             distances[CENTER + 75] = 0;
+            // Cool daylight (16, 24, 32) beside a saturated blue sign.
+            scene[CENTER + 84] = glass_tint;
+            distances[CENTER + 84] = 0;
             // Oblique floor depth gradient (+3.5% depth per row) with a 3x3
             // bright reflection cluster that must still match depth vertically.
             for dy in -6isize..=6 {
@@ -160,6 +167,28 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                     scene[left..left + width].fill(grey(20));
                     distances[left..left + width].fill(0);
                 }
+            }
+            // A broad reflection on fabric, larger than both of the original
+            // sampling rings. The supporting fabric lies at the same depth.
+            for y in 482..=518 {
+                let row = y * 1280;
+                distances[row + 370..=row + 430].fill(0.016f32.to_bits());
+                if (493..=507).contains(&y) {
+                    scene[row + 392..=row + 408].fill(cool);
+                }
+            }
+            // Broken, short streaks in a dim floor. The 3x3 neighbourhood
+            // supports the streaks, but the rest of this plane is in shadow.
+            for y in 540..=580 {
+                let row = y * 1280;
+                let d = 0.011 + (y as f32 - 560.0) * 0.00022;
+                distances[row + 285..=row + 355].fill(d.to_bits());
+                scene[row + 285..=row + 355].fill(grey(10));
+            }
+            scene[THRESHOLD - 1..=THRESHOLD + 1].fill(grey(13));
+            // Ordinary wood grain with alternating values must keep its contrast.
+            for x in 0..48 {
+                scene[GRAIN + x] = grey(11 + (x % 2) as u32);
             }
             // A warm shaft crossing a dark silhouette. The second half
             // models light loss in thick fog and an unaffected bright sign.
@@ -648,6 +677,15 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             assert_eq!(p[76], warm);
             assert_eq!(p[77], blue);
             if sky {
+                assert_eq!(p[84], glass_tint);
+            } else if backlit {
+                // A slight colour cast should not double the allowed glare.
+                let pane_green = (p[84] >> 11) & 2047;
+                eprintln!("cool window green={pane_green:#x}");
+                assert!(pane_green < 15 << 6, "tinted glass retained excessive HDR");
+                assert!((p[84] & 2047) < pane_green, "lost the tint");
+            }
+            if sky {
                 assert_eq!(p[73], grey(18));
                 assert_eq!(p[74], grey(20));
             } else {
@@ -673,6 +711,21 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 if open { grey(18) } else { grey(12) },
                 "oblique floor cluster survived indoors"
             );
+            let fabric = cleaned[FABRIC] & 2047;
+            let floor = cleaned[THRESHOLD] & 2047;
+            eprintln!("fabric={fabric:#x}, threshold={floor:#x}");
+            if open {
+                assert_eq!(cleaned[FABRIC], cool);
+                assert_eq!(cleaned[THRESHOLD], grey(13));
+            } else {
+                assert!(fabric <= 13 << 6, "wide fabric reflection survived");
+                assert!(floor < 12 << 6, "bright floor streak survived");
+            }
+            if !backlit {
+                for x in 0..48 {
+                    assert_eq!(cleaned[GRAIN + x], grey(11 + (x % 2) as u32));
+                }
+            }
             if backlit && opening && !sky {
                 let glass = cleaned[300 * 1280 + 320];
                 assert!(
@@ -681,6 +734,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 );
                 let mixed = &transition_pixels;
                 let pane = mixed[300 * 1280 + 320];
+                assert!((mixed[FABRIC] & 2047) < 14 << 6, "doorway blend restored fabric glare");
                 let far = mixed[CENTER + 74];
                 eprintln!(
                     "partial doorway red bits: glass={:x}, sky={:x}",

@@ -25,7 +25,11 @@ float daylight(float3 rgb) {
 // still has a much weaker smallest channel than transmitted daylight.
 float window_white(float3 rgb) {
     float peak = max(rgb.r, max(rgb.g, rgb.b));
-    return smoothstep(0.30, 0.70, min(rgb.r, min(rgb.g, rgb.b)) / max(peak, 1e-5));
+    float white = min(rgb.r, min(rgb.g, rgb.b)) / max(peak, 1e-5);
+    // A blue cast through glass reduces red, not the intensity of daylight.
+    // Keep saturated signs out of the shoulder and retain the original hue.
+    float cool = smoothstep(0.85, 1.05, min(rgb.g, rgb.b) / max(rgb.r, 1e-5));
+    return smoothstep(0.30, lerp(0.70, 0.50, cool), white);
 }
 
 // Screen radiance and the pre-exposed HDR scene can differ by several
@@ -92,14 +96,15 @@ void measure(uint3 tid : SV_GroupThreadID, uint i : SV_GroupIndex) {
 }
 
 // A block of bright pixels can supply all eight neighbours of its centre.
-// Take two wider rings and reconstruct only from darker samples at a
-// matching depth. Never sample a bright window behind the foreground.
+// Keep the two-ring budget. If the inner ring is entirely bright on
+// this surface, look past the patch rather than sampling its centre twice.
 void repair_cluster(int2 p, float z, float y, float base, float cool, inout float3 rgb) {
     float3 sum = 0;
     float weight = 0;
     uint matched = 0, dark = 0;
     [loop]
-    for (int radius = 3; radius <= 6; radius += 3) {
+    for (int ring = 0; ring < 2; ++ring) {
+        int radius = ring == 0 ? 3 : (matched >= 6 && dark == 0 ? 12 : 6);
         [unroll]
         for (uint i = 0; i < 8; ++i) {
             uint k = i + (i >= 4u ? 1u : 0u);
@@ -108,7 +113,7 @@ void repair_cluster(int2 p, float z, float y, float base, float cool, inout floa
             if (any(q < 0) || any(q >= int2(size))) continue;
             float d = depth.Load(int3(q, 0));
             // Allow vertical perspective gradient on oblique floors and beds while rejecting real depth edges.
-            float tol = z * (0.055 + 0.018 * float(abs(step.y) * radius));
+            float tol = z * min(0.20, 0.055 + 0.018 * float(abs(step.y) * radius));
             if (abs(d - z) > tol) continue;
             float3 other = scene.Load(int3(q, 0)).rgb;
             if (invalid_color(other)) continue;
@@ -125,9 +130,15 @@ void repair_cluster(int2 p, float z, float y, float base, float cool, inout floa
     if (dark < 3) return;
     float3 local = sum / max(weight, 1e-6);
     float fraction = float(dark) / float(max(matched, 1u));
-    float contrast = y / max(dot(local, LUMA), base * 0.55);
+    // A streak on a shadowed floor can be much brighter than the floor
+    // without reaching the room-wide threshold for an HDR outlier.
+    float contrast = y / max(dot(local, LUMA), base * 0.30);
     float mix = smoothstep(0.20, 0.68, fraction) * smoothstep(2.5, 5.0, contrast);
-    rgb = lerp(rgb, local, mix * cool);
+    // Partial support should soften the correction, without bringing an
+    // arbitrarily bright specular sample back over the shaded material.
+    float a = mix * cool;
+    float ref_y = max(dot(local, LUMA), 0.25 * base);
+    rgb = lerp(rgb, local, saturate(a * y / lerp(ref_y, y, a)));
 }
 
 float3 nearby(int2 p, float3 rgb, float y, float z, float base, float opening_view) {
@@ -162,7 +173,7 @@ float3 nearby(int2 p, float3 rgb, float y, float z, float base, float opening_vi
 
     float neutral = daylight(result);
     float lum = dot(result, LUMA);
-    if (neutral > 0.0 && lum > base * 2.0) {
+    if (neutral > 0.0 && lum > base * 1.5) {
         repair_cluster(p, z, lum, base, neutral, result);
         lum = dot(result, LUMA);
     }
@@ -201,7 +212,12 @@ void filter_color(int2 p, inout float3 rgb, float4 room, float3 exposure) {
     float opening_view = 1.0 - smoothstep(0.020, 0.036, z);
     if (near_surface > 0.0) {
         float3 repaired = nearby(p, rgb, y, z, base, opening_view);
-        rgb = lerp(rgb, repaired, near_surface);
+        // Interpolate in reciprocal luminance across the coverage boundary.
+        // A tiny fraction of the unbounded HDR sample otherwise dominates
+        // an already repaired patch on the floor just inside a doorway.
+        float fixed_y = max(dot(repaired, LUMA), base * 0.25);
+        float weight = near_surface * y / lerp(min(y, fixed_y), y, near_surface);
+        rgb = lerp(rgb, repaired, saturate(weight));
     }
     // A glass pane has depth even when it shows the same sky as an open door.
     // Compress once, after the geometry blend. Blending unbounded HDR back

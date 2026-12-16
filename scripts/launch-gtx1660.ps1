@@ -16,6 +16,8 @@ Texture/resource streaming budget in MiB (default: 1600).
 Number of subrender pipeline workers (default: 6).
 .PARAMETER SkipToIIS
 Pass -skipToIIS to the title executable to skip directly to the Initial Interactive Screen.
+.PARAMETER FullTextures
+Request full streamed textures for this run. VRAM pressure can still reduce distant detail.
 .PARAMETER NoXeSSFG
 Disable XeSS frame generation for this run when frame_generator is xess. Keeps upscaling and settings.ini unchanged.
 .PARAMETER LightingLog
@@ -32,6 +34,7 @@ param(
     [int]$StreamBudget = 1400,
     [int]$Workers = 6,
     [switch]$SkipToIIS,
+    [switch]$FullTextures,
     [switch]$NoXeSSFG,
     [switch]$LightingLog
 )
@@ -63,11 +66,12 @@ if (Get-Process -Name 'vodka' -ErrorAction SilentlyContinue) {
     throw 'Another vodka.exe process is already running. Close it before launching again.'
 }
 
+$priorTextureDetail = $env:LARP_TEXTURE_DETAIL
 $priorXeSSFG = $env:LARP_XESS_FG
 $priorLightingLog = $env:LARP_LOG_LIGHTING
 $saved = @{}
 foreach ($key in @(
-    'LARP_CACHE_DIR', 'LARP_DATA_DIR', 'LARP_AMBIENT', 'LARP_AMBIENT_SHADE',
+    'LARP_CACHE_DIR', 'LARP_DATA_DIR', 'LARP_XESS_FG', 'LARP_AMBIENT', 'LARP_AMBIENT_SHADE',
     'LARP_AMBIENT_AIR', 'LARP_AMBIENT_SPECULAR', 'LARP_MIP_BIAS',
     'LARP_CARD_COPIES_MB', 'LARP_MAPPED_WINDOWS_MB', 'LARP_TEX_BLOCK_MB'
 )) {
@@ -150,12 +154,17 @@ try {
         $env:LARP_LOG_LIGHTING = Join-Path $root ('lighting-{0}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
         Write-Host "Lighting pass log  $env:LARP_LOG_LIGHTING"
     }
+    if ($FullTextures) {
+        $env:LARP_TEXTURE_DETAIL = 'full'
+        Write-Host 'Full texture detail requested. Adaptive VRAM limits remain active.'
+    }
     if ($NoXeSSFG) {
         $env:LARP_XESS_FG = '0'
         Write-Host 'XeSS frame generation disabled for this run. FSR and DLSS frame generation are unaffected.'
     }
     & $exe @runArgs
 } finally {
+    if ($FullTextures) { $env:LARP_TEXTURE_DETAIL = $priorTextureDetail }
     if ($NoXeSSFG) { $env:LARP_XESS_FG = $priorXeSSFG }
     if ($LightingLog) { $env:LARP_LOG_LIGHTING = $priorLightingLog }
     Pop-Location
