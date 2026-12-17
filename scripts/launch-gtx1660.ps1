@@ -20,6 +20,8 @@ Pass -skipToIIS to the title executable to skip directly to the Initial Interact
 Request full streamed textures for this run. VRAM pressure can still reduce distant detail.
 .PARAMETER NoXeSSFG
 Disable XeSS frame generation for this run when frame_generator is xess. Keeps upscaling and settings.ini unchanged.
+.PARAMETER Diagnostics
+Capture stdout, stderr and the exit code in a new run folder under LOCALAPPDATA. No uploads.
 .PARAMETER LightingLog
 Record the first use of each lighting pass in a new local file next to vodka.exe.
 .EXAMPLE
@@ -36,6 +38,7 @@ param(
     [switch]$SkipToIIS,
     [switch]$FullTextures,
     [switch]$NoXeSSFG,
+    [switch]$Diagnostics,
     [switch]$LightingLog
 )
 
@@ -57,6 +60,11 @@ $exe = Join-Path $root 'vodka.exe'
 if ([string]::IsNullOrWhiteSpace($GameDir)) {
     throw 'Game directory not specified. Pass -GameDir "<path>" or set $env:LARP_GAME_DIR.'
 }
+if ($GameDir -eq 'D:\Path\To\Your\Game' -or $GameDir -eq 'C:\Caminho\Para\O\Jogo') {
+    throw 'This is an example path. Supply the actual folder containing game_scarlett_master.exe.'
+}
+# Resolve paths relative to the caller before switching to the binary directory.
+$GameDir = (Resolve-Path -LiteralPath $GameDir).ProviderPath
 $gameExe = Join-Path $GameDir 'game_scarlett_master.exe'
 if (-not (Test-Path -LiteralPath $gameExe -PathType Leaf)) {
     throw "game_scarlett_master.exe was not found in '$GameDir'."
@@ -162,7 +170,44 @@ try {
         $env:LARP_XESS_FG = '0'
         Write-Host 'XeSS frame generation disabled for this run. FSR and DLSS frame generation are unaffected.'
     }
-    & $exe @runArgs
+    if ($Diagnostics) {
+        $base = Join-Path $env:LOCALAPPDATA 'VODKA\logs'
+        $logDir = Join-Path $base ('startup-{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'), $PID)
+        [void][IO.Directory]::CreateDirectory($logDir)
+        Write-Host "Diagnostic logs  $logDir"
+        Write-Host 'Keep these files private. Redact paths, identifiers and upload URLs before sharing excerpts.'
+        $data = $env:LARP_DATA_DIR
+        if (!$data) {
+            $data = Join-Path $root 'data'
+            if (!(Test-Path -LiteralPath $data -PathType Container)) {
+                $data = Join-Path $env:LOCALAPPDATA 'larp\data'
+            }
+        }
+        $crashes = Join-Path $data '7952987A\temp'
+        $summary = Join-Path $logDir 'run.txt'
+        @("Console=$Console", "NoXeSSFG=$NoXeSSFG", "Crash folder=$crashes") |
+            Set-Content -LiteralPath $summary -Encoding UTF8
+        # Start-Process joins the arguments into one Windows command line.
+        # The game executable is the only argument that can contain spaces.
+        $runArgs[1] = '"' + $gameExe + '"'
+        $start = @{
+            FilePath = $exe
+            ArgumentList = $runArgs
+            WorkingDirectory = $root
+            RedirectStandardOutput = Join-Path $logDir 'stdout.log'
+            RedirectStandardError = Join-Path $logDir 'stderr.log'
+            NoNewWindow = $true
+            PassThru = $true
+            Wait = $true
+        }
+        $proc = Start-Process @start
+        $code = $proc.ExitCode
+        "ExitCode=$code" | Add-Content -LiteralPath $summary -Encoding UTF8
+        Write-Host "VODKA exited with code $code. Logs saved to $logDir"
+        if ($code -ne 0) { exit $code }
+    } else {
+        & $exe @runArgs
+    }
 } finally {
     if ($FullTextures) { $env:LARP_TEXTURE_DETAIL = $priorTextureDetail }
     if ($NoXeSSFG) { $env:LARP_XESS_FG = $priorXeSSFG }

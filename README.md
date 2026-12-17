@@ -8,6 +8,21 @@ Licensed under **GNU GPL-3.0-or-later** ([LICENSE](LICENSE)).
 
 ---
 
+## Startup diagnostics / Diagnóstico da inicialização
+
+**EN** Extract the entire Windows package. Open PowerShell in its folder. If an older package lacks `-Diagnostics`, use [the updated launcher script](scripts/launch-gtx1660.ps1) beside `vodka.exe`. Paste the path to the folder containing `game_scarlett_master.exe` when prompted.
+
+**PT-BR** Extraia o pacote completo do Windows e abra o PowerShell na pasta extraída. Se a versão antiga não reconhecer `-Diagnostics`, coloque [o script atualizado](scripts/launch-gtx1660.ps1) ao lado do `vodka.exe`. Quando solicitado, cole a pasta que contém o arquivo `game_scarlett_master.exe`.
+
+```powershell
+$game = (Read-Host 'Game folder / Pasta do jogo').Trim('"')
+.\launch-gtx1660.ps1 -GameDir $game -Diagnostics
+```
+
+**EN** A separate folder under `%LOCALAPPDATA%\VODKA\logs` stores stdout, stderr, the exit code and the location of the game's crash logs. Look before the first `BacktraceBreakpad` message. Remove private paths, identifiers and upload URLs from any excerpts. Do not post dumps.
+
+**PT-BR** Cada execução cria uma pasta em `%LOCALAPPDATA%\VODKA\logs` com as saídas, o código de saída e a localização dos registros de falha. Procure o erro antes da primeira mensagem `BacktraceBreakpad`. Remova caminhos pessoais, identificadores e URLs de envio dos trechos que compartilhar. Não publique arquivos de despejo de memória.
+
 ## Native Test 3 — Reflections and texture detail / Reflexos e texturas
 
 **EN** The filter checks a wider area on the same surface for bright patches on fabric. It reduces short bright streaks on shaded floors and glare through cool-tinted glass before upscaling. It leaves the original game archives untouched.
