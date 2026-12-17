@@ -210,7 +210,10 @@ void filter_color(int2 p, inout float3 rgb, float4 room, float3 exposure) {
     float cover = max(indoor, exposure.z * smoothstep(0.008, 0.020, z));
     float near_surface = smoothstep(0.0025, 0.00625, z) * cover;
     float opening_view = 1.0 - smoothstep(0.020, 0.036, z);
-    if (near_surface > 0.0) {
+    // The isolated-pixel test runs before the cluster test. Reject saturated
+    // sources here too, before eight neighbour reads can replace a small
+    // coloured detail with the surrounding material.
+    if (near_surface > 0.0 && daylight(rgb) > 0.0) {
         float3 repaired = nearby(p, rgb, y, z, base, opening_view);
         // Interpolate in reciprocal luminance across the coverage boundary.
         // A tiny fraction of the unbounded HDR sample otherwise dominates

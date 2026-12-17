@@ -23,6 +23,12 @@ $game = (Read-Host 'Game folder / Pasta do jogo').Trim('"')
 
 **PT-BR** Cada execução cria uma pasta em `%LOCALAPPDATA%\VODKA\logs` com as saídas, o código de saída e a localização dos registros de falha. Procure o erro antes da primeira mensagem `BacktraceBreakpad`. Remova caminhos pessoais, identificadores e URLs de envio dos trechos que compartilhar. Não publique arquivos de despejo de memória.
 
+## Native Test 4 — Indoor transitions / Transições para interiores
+
+**EN** Entering a closed room could carry 94% of the previous outdoor lighting weight into the next frame. The lighting history now follows the visible sky near enclosure. This limits stale light in reflections, diffuse lighting and late fog. The HDR filter also protects small saturated details before testing for isolated white pixels. Both failures were reproduced with synthetic GPU inputs. In-game scenes and sustained FPS remain unverified.
+
+**PT-BR** Ao entrar em um cômodo fechado, o quadro seguinte podia manter 94% do peso da iluminação externa. Agora o histórico acompanha a porção de céu visível na transição. Isso limita a luz residual nos reflexos, na iluminação difusa e na névoa. O filtro HDR protege detalhes de cor intensa antes de procurar pontos brancos isolados. As duas falhas foram reproduzidas com cenas sintéticas na GPU. A comparação dentro do jogo e a estabilidade de FPS em sessões longas continuam pendentes.
+
 ## Native Test 3 — Reflections and texture detail / Reflexos e texturas
 
 **EN** The filter checks a wider area on the same surface for bright patches on fabric. It reduces short bright streaks on shaded floors and glare through cool-tinted glass before upscaling. It leaves the original game archives untouched.
@@ -93,10 +99,10 @@ Key modifications in this repository:
 
 **Testing alongside R5** — Extract the test ZIP into its own folder. Keep your current installation and settings for comparison.
 
-1. Download **`vodka-gtx1660-v0.7.0-r5-native.3-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.3).
+1. Download **`vodka-gtx1660-v0.7.0-r5-native.4-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.4).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.3-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.4-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -129,7 +135,7 @@ A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (i
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.3-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.3).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.4-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.4).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -181,7 +187,7 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.3-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.4-portable
 cargo build --locked --release -p larp
 ```
 

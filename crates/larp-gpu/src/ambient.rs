@@ -434,6 +434,11 @@ void enclosure(uint gi : SV_GroupIndex) {
         float4 was = cells[3 * CELLS + 1];
         float rate = now > was.x ? 0.18 : 0.06;
         float open = was.a > 0.0 ? lerp(was.x, now, rate) : now;
+        // A closed view has no sky probes to reuse. The slow decay alone
+        // kept 94% of the outdoor contribution on the first indoor frame,
+        // leaking into diffuse light, reflections and late fog together.
+        // Fade the history ceiling below the sky detection threshold.
+        open = min(open, smoothstep(0.0, 0.05, share));
         float root_mean = s_sky[0].z / CELLS;
         cells[3 * CELLS + 1] = float4(open, share, root_mean * root_mean, 1.0);
     }

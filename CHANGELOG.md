@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.4] - 2026-12-16
+
+- Limit retained outdoor lighting when a new frame shows a closed interior. Cover immediate outdoor-to-indoor transitions on the D3D12 device.
+- Preserve isolated amber and blue pixels on nearby surfaces and skip neighbourhood reads for saturated sources.
+- Add optional startup diagnostics and resolve relative game paths in the PowerShell launcher for issue #1. The original crash still needs logs.
+
 ## [0.7.0-gtx1660.5-native.3] - 2026-12-16
 
 - Extend the second sampling ring on broad highlights without adding taps. Weight partial repairs by reciprocal luminance to suppress bright leaks near doorways.

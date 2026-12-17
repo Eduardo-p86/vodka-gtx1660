@@ -108,6 +108,9 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             distances[4 * 1280 + 33..=4 * 1280 + 34].fill(0);
             scene[CENTER] = grey(20); // Bright texel on flat fabric.
             scene[CENTER + 5] = grey(11);
+            // One-pixel coloured glyphs on a nearby display are not white glare.
+            scene[CENTER + 112] = warm;
+            scene[CENTER + 128] = blue;
             scene[CENTER + 8] = u32::MAX;
             scene[CENTER + 9] = grey(31);
             // Bright edge beside a far window. Without depth rejection the
@@ -209,6 +212,13 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 air[i + 2 * STRIP] = if x < 16 { 0 } else { 1.0f32.to_bits() };
             }
             ptr.add(SIZE as usize).write_bytes(0, CELL_BYTES as usize);
+            // Turn from full daylight toward a closed room. The first indoor
+            // frame must not inherit noise from outdoor probes.
+            if backlit && !opening && !sky {
+                ptr.add((SIZE + (3 * CELLS + 1) * 16) as usize)
+                    .cast::<[f32; 4]>()
+                    .write_unaligned([1.0, 1.0, 0.125, 1.0]);
+            }
             // A partially open view, e.g. recent sky history while entering a bar.
             ptr.add((SIZE + CELL_BYTES) as usize)
                 .cast::<[f32; 4]>()
@@ -694,6 +704,8 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                     "lost contrast or excessive daylight through the window"
                 );
             }
+            assert_eq!(p[112], warm, "one-pixel amber glyph disappeared");
+            assert_eq!(p[128], blue, "one-pixel blue glyph disappeared");
             assert_eq!(p[33], warm, "warm light was changed");
             assert_eq!(p[53], blue, "saturated blue light was changed");
             assert_eq!(p[63], cleaned[1280], "cluster repair crossed a depth edge");
