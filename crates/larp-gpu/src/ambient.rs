@@ -65,7 +65,7 @@ pub(crate) mod fog;
 
 // Optional, bounded confirmation of what the active renderer actually
 // submitted. No frame data, game paths or per-frame disk writes.
-fn note_pass(line: std::fmt::Arguments<'_>) {
+pub(crate) fn note_pass(line: std::fmt::Arguments<'_>) {
     use std::io::Write;
     static LOG: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
     let file = LOG.get_or_init(|| {
@@ -86,6 +86,8 @@ pub(crate) use probes::ProbeWork;
 pub(crate) enum Role {
     /// Resolves the diffuse light.
     Resolve,
+    /// Checkerboard layout places the diffuse UAV one descriptor later.
+    ResolveCheckerboard,
     /// Keeps the light visible surfaces send out.
     Radiance,
     /// Gives the reflection rays that found nothing the sky's light
@@ -123,7 +125,11 @@ pub(crate) const ALPHA_SKY_LIGHT: (u8, u32) = (1, 48);
 pub(crate) fn role(container: &[u8]) -> Option<Role> {
     let has = |name: &[u8]| container.windows(name.len()).any(|w| w == name);
     if has(b"CS_ScreenProbes_TemporalResolve") {
-        Some(Role::Resolve)
+        if has(b"CS_ScreenProbes_TemporalResolve_CB_") {
+            Some(Role::ResolveCheckerboard)
+        } else {
+            Some(Role::Resolve)
+        }
     } else if has(b"CS_CacheScreenSpaceRadiance") {
         Some(Role::Radiance)
     } else if variant(container, b"CS_RayMiss_") {
@@ -171,7 +177,13 @@ fn variant(container: &[u8], name: &[u8]) -> bool {
 /// and reads the scene's depth, and where the other writes the light of
 /// visible surfaces: root parameter and place in its table, in dwords (as
 /// Victory found them; other places are searched by format and size).
-pub(crate) const LIGHT: (u8, u32) = (1, 176);
+pub(crate) fn light_at(role: Role) -> (u8, u32) {
+    match role {
+        Role::Resolve => (1, 176),
+        Role::ResolveCheckerboard => (1, 184),
+        _ => unreachable!("only temporal resolves have a diffuse output"),
+    }
+}
 pub(crate) const DEPTH: (u8, u32) = (0, 464);
 pub(crate) const RADIANCE: (u8, u32) = (1, 16);
 /// The images' formats: R32_UINT holding R9G9B9E5, R11G11B10_FLOAT.
@@ -334,6 +346,16 @@ float3 seen(int2 p, float2 size) {
 }
 
 #ifdef KEEP
+// A cut from bright sky to a room can leave the estimate blue for
+// seconds at low frame rates. Fade stale history over a two-to-three
+// stop drop. Preserve normal smoothing for small exposure changes.
+float3 update_radiance(float3 now, float4 prev, float rate) {
+    if (follow >= 1.0 || prev.a <= 0.0) return now;
+    float reference = max(dot(now, LUMA), 0.004);
+    float cut = smoothstep(4.0 * reference, 8.0 * reference, dot(prev.rgb, LUMA));
+    if (cut >= 1.0) return now;
+    return lerp(prev.rgb, now, lerp(rate, 1.0, cut));
+}
 RWTexture2D<float3> radiance : register(u0);
 [RootSignature(RS)]
 [numthreads(8, 4, 1)]
@@ -352,7 +374,7 @@ void keep(uint3 at : SV_DispatchThreadID) {
     }
     float3 now = sum / 25.0;
     float4 prev = cells[at.y * CX + at.x];
-    cells[at.y * CX + at.x] = float4(prev.a > 0.0 ? lerp(prev.rgb, now, 0.25) : now, 1.0);
+    cells[at.y * CX + at.x] = float4(update_radiance(now, prev, 0.25), 1.0);
 }
 groupshared float3 s_sum[64];
 [RootSignature(RS)]
@@ -370,7 +392,8 @@ void mean(uint gi : SV_GroupIndex) {
     if (gi == 0) {
         float4 was = cells[CELLS];
         float3 now = s_sum[0] / CELLS;
-        cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, follow) : now, 1.0);
+        cells[CELLS] = float4(update_radiance(now, was, follow), 1.0);
+        if (follow >= 1.0) cells[3 * CELLS + 1] = 0.0;
     }
 }
 #endif
@@ -984,7 +1007,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     let (level, constant) = match (set(), role) {
         (Set::Off, _) => return false,
         // Volumetric fog capping uses room radiance from KEEP.
-        (Set::Constant(_), role) if role != Role::Resolve => return false,
+        (Set::Constant(_), role) if !matches!(role, Role::Resolve | Role::ResolveCheckerboard) => return false,
         (_, Role::FogComposite | Role::Scatter | Role::ScatterIndirect | Role::AlphaOit | Role::Diffusion) => match air_cap() {
             Some(scale) => (scale, 0.0f32),
             None => return false,
@@ -1072,7 +1095,9 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     let size = seen.map_or([of.Width as u32, of.Height], |d| [d.Width as u32, d.Height]);
     words[6] = size[0];
     words[7] = size[1];
-    words[8] = 0.04f32.to_bits();
+    // The first radiance dispatch owns initialization of the history.
+    let fresh = role == Role::Radiance && !KEPT.load(Ordering::Relaxed);
+    words[8] = (if fresh { 1.0f32 } else { 0.04f32 }).to_bits();
     words[9] = 2.5f32.to_bits();
     list.keep(&pass.views);
     list.keep(&pass.cells);
@@ -1108,7 +1133,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
                 run(&pass.mean, 1, 1, 1, &pass.cells);
                 KEPT.store(true, Ordering::Relaxed);
             }
-            Role::Resolve => {
+            Role::Resolve | Role::ResolveCheckerboard => {
                 if constant == 0.0 {
                     run(&pass.place, 4, 5, 1, &pass.cells);
                     run(&pass.enclosure, 1, 1, 1, &pass.cells);
@@ -1213,6 +1238,8 @@ mod tests {
     #[test]
     fn roles_by_name() {
         assert_eq!(role(b"..CS_ScreenProbes_TemporalResolve_a911b49c_Wrapped.."), Some(Role::Resolve));
+        assert_eq!(light_at(role(b"CS_ScreenProbes_TemporalResolve_a911b49c_Wrapped").unwrap()), (1, 176));
+        assert_eq!(light_at(role(b"CS_ScreenProbes_TemporalResolve_CB_a1c765aa_Wrapped").unwrap()), (1, 184));
         assert_eq!(role(b"..CS_CacheScreenSpaceRadiance_eed2fc35.."), Some(Role::Radiance));
         assert_eq!(role(b"CS_TemporalResolve"), None);
         assert_eq!(role(b"..CS_RayMiss_de6b91a6_Wrapped.."), Some(Role::Miss));

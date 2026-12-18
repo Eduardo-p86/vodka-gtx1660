@@ -5100,9 +5100,6 @@ impl State {
             return;
         }
         let work = p.stages.first().map_or(crate::ambient::ProbeWork::Normal, |s| s.shader.probes.active());
-        if work.skip() {
-            return;
-        }
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
@@ -5149,7 +5146,7 @@ impl State {
             // SAFETY: an open list with everything set.
             _ => unsafe { list.list.Dispatch(x, y, z) },
         }
-        work.order_tiles(list);
+        work.finish(list);
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
@@ -5194,7 +5191,7 @@ impl State {
     /// tables at the places Victory found them, else by format and size.
     /// Whether it recorded anything.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
-        use crate::ambient::{DEPTH, LIGHT, LIGHT_FORMAT, MISS_DEPTH, MISS_LIGHT, RADIANCE, RADIANCE_FORMAT, Role};
+        use crate::ambient::{DEPTH, LIGHT_FORMAT, MISS_DEPTH, MISS_LIGHT, RADIANCE, RADIANCE_FORMAT, Role};
         let Some(t) = p.stages.first().map(|s| s.translated()) else {
             return false;
         };
@@ -5211,6 +5208,10 @@ impl State {
                     _ => None,
                 });
             if !crate::ambient::reflection_layer(layer) {
+                if role == Role::ScreenSpace {
+                    static LAYER: std::sync::Once = std::sync::Once::new();
+                    LAYER.call_once(|| crate::ambient::note_pass(format_args!("ScreenSpace bypass layer={layer:?}")));
+                }
                 return false;
             }
         }
@@ -5312,6 +5313,8 @@ impl State {
             });
             let Some((image, of)) = bound.then(|| entry(SCREEN_LIGHT)).flatten().filter(|(_, d)| screen_target(d)) else {
                 once!(?role, program = %p.name, "no screen-space reflection output at the expected UAV");
+                static REPORTED: std::sync::Once = std::sync::Once::new();
+                REPORTED.call_once(|| crate::ambient::note_pass(format_args!("ScreenSpace bypass output")));
                 return false;
             };
             // Match the half-resolution reflection buffer against a depth
@@ -5321,14 +5324,24 @@ impl State {
             };
             if find(ResourceType::Srv, DEPTH, &matches_depth).is_none() {
                 once!(?role, program = %p.name, "no matching full-size depth for screen-space reflections");
+                static REPORTED: std::sync::Once = std::sync::Once::new();
+                REPORTED.call_once(|| crate::ambient::note_pass(format_args!("ScreenSpace bypass depth")));
                 return false;
             }
             return crate::ambient::after(list, role, &image, None);
         }
         let (image, of) = match role {
-            Role::Resolve => {
-                let Some(found) = find(ResourceType::Uav, LIGHT, &|d| d.Format == LIGHT_FORMAT) else {
-                    once!(?role, program = %p.name, "no stand-in for the indirect light: no image of its format in the program's tables");
+            Role::Resolve | Role::ResolveCheckerboard => {
+                // The adjacent R32_UINT resource can be metadata. Require
+                // the output declared by this exact temporal resolve.
+                let slot = crate::ambient::light_at(role);
+                let bound = t.used.iter().any(|u| {
+                    u.kind == ResourceType::Uav && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == slot
+                });
+                let Some(found) = bound.then(|| entry(slot)).flatten().filter(|(_, d)| d.Format == LIGHT_FORMAT) else {
+                    once!(?role, program = %p.name, "missing diffuse output at the expected UAV");
+                    static OUTPUT: std::sync::Once = std::sync::Once::new();
+                    OUTPUT.call_once(|| crate::ambient::note_pass(format_args!("{role:?} bypass output={slot:?}")));
                     return false;
                 };
                 found
@@ -5368,7 +5381,7 @@ impl State {
             | Role::ScatterIndirect
             | Role::AlphaOit
             | Role::Diffusion => None,
-            Role::Resolve => {
+            Role::Resolve | Role::ResolveCheckerboard => {
                 let fits = |d: &D3D12_RESOURCE_DESC| {
                     crate::ambient::depth_read(d.Format).is_some() && (d.Width, d.Height) == (of.Width, of.Height)
                 };
@@ -8273,10 +8286,6 @@ impl State {
         } else {
             crate::ambient::ProbeWork::Normal
         };
-        if work.skip() {
-            // Handled before clamping or reading the indirect argument buffer.
-            return true;
-        }
         let len = u64::from(stride) * u64::from(max.max(1));
         let Some(args) = self.memo.find(arguments, len, Asker::Indirect) else {
             why("arguments outside title buffers");
@@ -8489,7 +8498,7 @@ impl State {
                 )
             }
         }
-        work.order_tiles(list);
+        work.finish(list);
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]

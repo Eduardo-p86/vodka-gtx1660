@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.6] - 2026-12-18
+
+- Restore the primary, irradiance cache and distant shadow writers skipped in Test 5. Keep both material tile barriers. Log each group once after dispatch.
+- Follow the VODKA checkerboard diffuse output layout and first-frame initialization (skuza-oss/vodka 096c6b3). Drop stale per-cell and global light history on large exposure drops.
+- Add a hardware regression test with previous sky radiance and reused memory. Report rejected screen-space reflection bindings in the optional lighting log.
+
 ## [0.7.0-gtx1660.5-native.5] - 2026-12-18
 
 - Backport streamed texture recovery and 3D layout corrections (VODKA 0.7.1, oVolkra #991), retained copies and tight VRAM changes (VODKA 0.7.7, 6a4f304).

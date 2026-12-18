@@ -223,12 +223,29 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 air[i + 2 * STRIP] = if x < 16 { 0 } else { 1.0f32.to_bits() };
             }
             ptr.add(SIZE as usize).write_bytes(0, CELL_BYTES as usize);
+            // Simulate a reused allocation on the first dispatch. These
+            // plausible values are too close to trigger the exposure cut.
+            if !sky && !opening && !backlit {
+                for i in 0..=CELLS {
+                    ptr.add((SIZE + i * 16) as usize)
+                        .cast::<[f32; 4]>()
+                        .write_unaligned([0.18, 0.23, 0.29, 1.0]);
+                }
+            }
             // Turn from full daylight toward a closed room. The first indoor
             // frame must not inherit noise from outdoor probes.
             if backlit && !opening && !sky {
+                // Populate the actual radiance history as well as the sky flag.
+                // A cold exterior precedes a neutral 0.125 interior. Both
+                // per-cell lighting and the global reflection mean carry history.
+                for i in 0..=CELLS {
+                    ptr.add((SIZE + i * 16) as usize)
+                        .cast::<[f32; 4]>()
+                        .write_unaligned([1.0, 1.5, 2.25, 1.0]);
+                }
                 ptr.add((SIZE + (3 * CELLS + 1) * 16) as usize)
                     .cast::<[f32; 4]>()
-                    .write_unaligned([1.0, 1.0, 0.125, 1.0]);
+                    .write_unaligned([1.0, 1.0, 1.45, 1.0]);
             }
             // A partially open view, e.g. recent sky history while entering a bar.
             ptr.add((SIZE + CELL_BYTES) as usize)
@@ -789,6 +806,15 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 assert_eq!(mist[12], grey(10));
                 assert_eq!(mist[56], warm);
             }
+        }
+        if !opening && !sky {
+            let p = diffuse[CENTER];
+            let rgb = [0, 9, 18].map(|shift| {
+                ((p >> shift) & 511u32) as f32 * 2.0f32.powi((p >> 27) as i32 - 24)
+            });
+            eprintln!("indoor frame, previous daylight={backlit} {rgb:?}");
+            assert!(rgb.iter().all(|&v| (v - 0.125 * SHARE).abs() < 0.003),
+                "stale light survived in the room {rgb:?}");
         }
         let (lo, hi) = diffuse
             .iter()

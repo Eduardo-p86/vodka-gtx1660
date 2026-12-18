@@ -23,6 +23,32 @@ $game = (Read-Host 'Game folder / Pasta do jogo').Trim('"')
 
 **PT-BR** Cada execução cria uma pasta em `%LOCALAPPDATA%\VODKA\logs` com as saídas, o código de saída e a localização dos registros de falha. Procure o erro antes da primeira mensagem `BacktraceBreakpad`. Remova caminhos pessoais, identificadores e URLs de envio dos trechos que compartilhar. Não publique arquivos de despejo de memória.
 
+## Native Test 6 — Indoor lighting / Iluminação em interiores
+
+## English
+
+**Native Test 6** addresses the blue cast and bright streaks reported on indoor floors and skin in Test 5.
+
+- Restore 11 lighting and shadow passes on both direct and indirect dispatches. Even when a ray misses, the GTX shaders still write data needed by later passes.
+- Initialize the light history on the first frame and discard stale brightness after a sharp drop in scene lighting. The checkerboard variant now targets its own diffuse light buffer.
+- Keep the phone display adjustment, texture recovery, VRAM settings and XeSS support from Test 5. The render resolution and texture settings are unchanged.
+
+The new daylight-to-interior regression test failed on Test 5 and passed on a GTX 1660 with Test 6. This was a synthetic D3D12 test. In-game appearance and FPS remain unverified. Restoring the passes can increase GPU work.
+
+Extract the full ZIP to a separate folder and keep your existing settings and saves. If updating a complete Native Test 5 installation, only `vodka.exe` needs to change. No cache deletion is required. The game and vendor runtimes are separate.
+
+## Português do Brasil
+
+O **Native Test 6** trata do tom azulado na pele e das faixas brancas no piso relatadas em interiores no Teste 5.
+
+- Restaura 11 etapas de iluminação e sombra. Mesmo quando o raio não atinge uma superfície, os shaders da GTX ainda gravam dados necessários para as etapas seguintes.
+- Inicializa o histórico de luz no primeiro quadro e descarta o excesso de brilho anterior quando a iluminação cai bruscamente. Corrige também a seleção da saída de luz difusa no modo quadriculado.
+- Mantém o ajuste do celular, a recuperação de texturas, os ajustes de VRAM e o suporte ao XeSS do Teste 5. A resolução de renderização e as configurações de textura permanecem iguais.
+
+O novo teste de transição da luz do dia para um ambiente fechado falhou no Teste 5 e passou no Teste 6 em uma GTX 1660. Foi um teste simulado em Direct3D 12. A imagem e o FPS em partida ainda precisam de confirmação. Restaurar as etapas pode aumentar o trabalho da GPU.
+
+Extraia o ZIP completo em uma pasta separada e mantenha seus ajustes e saves. Se já instalou o Native Test 5 completo, basta substituir `vodka.exe`. Pode manter o cache. O jogo e as bibliotecas dos fabricantes são fornecidos separadamente.
+
 ## Native Test 5 — Phone, lighting and VRAM / Celular, iluminação e VRAM
 
 ## English
@@ -121,10 +147,10 @@ Key modifications in this repository:
 
 **Testing alongside R5** — Extract the test ZIP into its own folder. Keep your current installation and settings for comparison.
 
-1. Download **`vodka-gtx1660-v0.7.0-r5-native.5-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.5).
+1. Download **`vodka-gtx1660-v0.7.0-r5-native.6-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.6).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.5-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.6-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -157,7 +183,7 @@ A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (i
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.5-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.5).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.6-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.6).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -209,7 +235,7 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.5-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.6-portable
 cargo build --locked --release -p larp
 ```
 
