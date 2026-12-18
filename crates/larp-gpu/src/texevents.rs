@@ -655,6 +655,16 @@ pub(crate) enum Maker {
 }
 
 impl Hosted {
+    #[cfg(test)]
+    pub(crate) fn for_mip_test() -> Arc<Self> {
+        Arc::new(Self::described(Default::default(), [0; 14], MIP_HANDLE))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn failed_for_test(&self) {
+        assert!(self.made.set(None).is_ok());
+    }
+
     /// For the levels of `shape`: described, not made yet. `None`: the
     /// description is no texture's.
     fn make(shape: &Shape, kind: usize) -> Option<Hosted> {

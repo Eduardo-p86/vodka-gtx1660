@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.5] - 2026-12-18
+
+- Backport streamed texture recovery and 3D layout corrections (VODKA 0.7.1, oVolkra #991), retained copies and tight VRAM changes (VODKA 0.7.7, 6a4f304).
+- Adapt probe dispatch, shadow tile and phone changes from skuza-oss/vodka#3805 (thedanmaor 096c6b3, larp 50fdc69). Preserve the GTX fork's tier10 shader pack.
+- Preserve white text at close range and soften broad patches of indoor light. Extend GPU readback coverage.
+- Report each failed translation by shader ID during offline preparation with LARP_REPORT_SKIPS=1.
+
 ## [0.7.0-gtx1660.5-native.4] - 2026-12-16
 
 - Limit retained outdoor lighting when a new frame shows a closed interior. Cover immediate outdoor-to-indoor transitions on the D3D12 device.

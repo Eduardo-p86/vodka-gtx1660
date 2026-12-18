@@ -23,6 +23,28 @@ $game = (Read-Host 'Game folder / Pasta do jogo').Trim('"')
 
 **PT-BR** Cada execução cria uma pasta em `%LOCALAPPDATA%\VODKA\logs` com as saídas, o código de saída e a localização dos registros de falha. Procure o erro antes da primeira mensagem `BacktraceBreakpad`. Remova caminhos pessoais, identificadores e URLs de envio dos trechos que compartilhar. Não publique arquivos de despejo de memória.
 
+## Native Test 5 — Phone, lighting and VRAM / Celular, iluminação e VRAM
+
+## English
+
+**GTX 1660 test build 5** keeps the custom VODKA 0.7.0 renderer. It backports selected texture and memory changes from [VODKA 0.7.7](https://github.com/skuza-oss/vodka/releases/tag/v0.7.7) and adapts the phone, probe and shadow work from [thedanmaor's proposed GTX patch](https://github.com/skuza-oss/vodka/pull/3805) and larp 50fdc69.
+
+- Suppress sky leakage from empty ray queries, order material tile writes and use integer shadow tile lists. Limit broad glare on indoor surfaces while protecting close white lettering.
+- Adjust emission on the identified phone shader on NVIDIA without DXR 1.1. The default is nine stops. Set `LARP_PHONE_GLOW=0` to disable or choose 1–12. This fixed adjustment may look bright at night.
+- Keep the last complete texture through partial or failed updates. Correct volume slice layout and release unused GPU allocations sooner when over budget. No reduction in render scale or texture settings.
+
+Install the entire ZIP in a separate folder, including the shader replacements. Keep existing saves, settings and caches. Translation will refresh once. The game and vendor runtimes are separate. XeSS frame generation needs XeSS and XeLL. Offline tests cover the local phone shader, synthetic HDR scenes and texture recovery on a GTX 1660. Gameplay, the sky at the doorway and sustained FPS still need confirmation.
+
+## Português do Brasil
+
+**GTX 1660 teste 5** mantém o renderizador personalizado do VODKA 0.7.0. A versão incorpora ajustes de texturas e memória do [VODKA 0.7.7](https://github.com/skuza-oss/vodka/releases/tag/v0.7.7) e adapta o trabalho de [thedanmaor para a série GTX](https://github.com/skuza-oss/vodka/pull/3805) e do larp 50fdc69.
+
+- Reduz a luz do céu que entrava em interiores por consultas sem resultado, sincroniza a iluminação dos materiais e corrige a leitura das sombras. Limita reflexos largos e preserva letras brancas próximas da câmera.
+- Ajusta o brilho do material identificado no celular em placas NVIDIA sem DXR 1.1. O valor padrão é 9. Use `LARP_PHONE_GLOW=0` para desligar ou escolha de 1 a 12. O ajuste é fixo e pode ficar forte à noite.
+- Mantém a última textura completa quando a próxima chega incompleta ou falha. Corrige a posição das camadas de texturas 3D e libera memória de vídeo ociosa mais cedo quando o uso ultrapassa o orçamento. Preserva as configurações de resolução e texturas.
+
+Extraia o ZIP completo em uma pasta separada, incluindo os shaders. Mantenha os saves, as configurações e o cache. A tradução será renovada uma vez. O jogo e as bibliotecas dos fabricantes são fornecidos separadamente. A geração de quadros XeSS precisa de XeSS e XeLL. Testes sem abrir o jogo cobriram o shader do celular, cenas HDR simuladas e recuperação de texturas na GTX 1660. A imagem na partida, a faixa no céu vista da porta e o FPS sustentado ainda precisam de confirmação.
+
 ## Native Test 4 — Indoor transitions / Transições para interiores
 
 **EN** Entering a closed room could carry 94% of the previous outdoor lighting weight into the next frame. The lighting history now follows the visible sky near enclosure. This limits stale light in reflections, diffuse lighting and late fog. The HDR filter also protects small saturated details before testing for isolated white pixels. Both failures were reproduced with synthetic GPU inputs. In-game scenes and sustained FPS remain unverified.
@@ -99,10 +121,10 @@ Key modifications in this repository:
 
 **Testing alongside R5** — Extract the test ZIP into its own folder. Keep your current installation and settings for comparison.
 
-1. Download **`vodka-gtx1660-v0.7.0-r5-native.4-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.4).
+1. Download **`vodka-gtx1660-v0.7.0-r5-native.5-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.5).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.4-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.5-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -123,7 +145,7 @@ Key modifications in this repository:
    - `-LightingLog` creates a local `lighting-*.log` next to `vodka.exe` when a lighting pass runs. Each pass appears once. Look for `FogComposite`, `Scatter` or `ScatterIndirect`, `Diffusion` and `Surface`. The log contains technical pass information only. It does not record frames or upload data.
 
 > **Important Note on Official VODKA Launcher Updates:**
-> If you also have the upstream VODKA GUI launcher installed and it prompts you to update to `v0.7.1`, **click "Later"**. Installing an upstream update overwrites `vodka.exe` with an official binary that does not contain this DXR Tier 1.0 / GTX 1660 lighting fix.
+> If you also have the upstream VODKA GUI launcher installed and it offers an upstream update, **click "Later"**. Installing an upstream update overwrites `vodka.exe` with an official binary that does not contain this DXR Tier 1.0 / GTX 1660 lighting fix.
 
 ---
 
@@ -135,7 +157,7 @@ A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (i
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.4-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.4).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.5-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.5).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -187,7 +209,7 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.4-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.5-portable
 cargo build --locked --release -p larp
 ```
 

@@ -5099,6 +5099,10 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
+        let work = p.stages.first().map_or(crate::ambient::ProbeWork::Normal, |s| s.shader.probes.active());
+        if work.skip() {
+            return;
+        }
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
@@ -5125,6 +5129,7 @@ impl State {
         });
         list.bump_indirect_epoch();
         let fog = self.begin_fog(list, p);
+        work.order_tiles(list);
         match p.group_base {
             Some((param, dword)) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
@@ -5144,6 +5149,7 @@ impl State {
             // SAFETY: an open list with everything set.
             _ => unsafe { list.list.Dispatch(x, y, z) },
         }
+        work.order_tiles(list);
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
@@ -8262,6 +8268,15 @@ impl State {
             ));
             return false;
         }
+        let work = if kind == DISPATCH {
+            p.stages.first().map_or(crate::ambient::ProbeWork::Normal, |s| s.shader.probes.active())
+        } else {
+            crate::ambient::ProbeWork::Normal
+        };
+        if work.skip() {
+            // Handled before clamping or reading the indirect argument buffer.
+            return true;
+        }
         let len = u64::from(stride) * u64::from(max.max(1));
         let Some(args) = self.memo.find(arguments, len, Asker::Indirect) else {
             why("arguments outside title buffers");
@@ -8450,6 +8465,7 @@ impl State {
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached on `self.last_sig`.
         let fog = if kind == DISPATCH { self.begin_fog(list, p) } else { None };
+        work.order_tiles(list);
         let signature = &self.last_sig.2.as_ref().unwrap().0;
         if let Some((param, dword)) = parts {
             unsafe {
@@ -8473,6 +8489,7 @@ impl State {
                 )
             }
         }
+        work.order_tiles(list);
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]

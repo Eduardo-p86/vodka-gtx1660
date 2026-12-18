@@ -8,7 +8,10 @@
 //! 2,320 (640 ms). Placing a buffer in a heap made already takes
 //! microseconds.
 //!
-//! A copy is placed at the next free offset of the heap made last, and a
+//! VODKA v0.7.7 splits GPU-owned and uploaded buffers into separate
+//! pools. Use the same 4 MiB geometry on tight cards, but retain this
+//! branch's zero-on-first-use guarantee without recycling old slots.
+//! A copy is placed at the next free offset of its pool's last heap, and a
 //! range is never placed twice: a heap is zeroed when it is made, so a copy
 //! starts with zeroed bytes, as a committed buffer did. When a copy does not
 //! fit, a new heap is made and the last one is let go here: each placed copy
@@ -24,7 +27,7 @@
 //! within twice the copies alive and [`SLACK`] ([`may_grow`]). Past that a
 //! copy is committed on its own until copies are let go. So the heaps
 //! kept never pass twice the most bytes of copies alive at once, the slack
-//! and the heap being filled; a committed buffer each kept the bytes alive.
+//! and the heaps being filled; a committed buffer each kept the bytes alive.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -36,7 +39,8 @@ use windows::Win32::Graphics::Direct3D12::{
 
 /// The bytes of a heap.
 const HEAP: u64 = 16 << 20;
-/// The largest copy placed: one heap holds 16 of them at least.
+const TIGHT_HEAP: u64 = 4 << 20;
+/// The largest copy placed: one tight heap holds at least four.
 const LARGEST: u64 = 1 << 20;
 /// A buffer's placement alignment.
 const ALIGN: u64 = 1 << 16;
@@ -60,11 +64,12 @@ static COUNTS: Counts = Counts {
 /// and the heap's turn as the one placed in are over.
 struct Book {
     counts: &'static Counts,
+    capacity: u64,
 }
 
 impl Drop for Book {
     fn drop(&mut self) {
-        self.counts.kept.fetch_sub(HEAP, Relaxed);
+        self.counts.kept.fetch_sub(self.capacity, Relaxed);
     }
 }
 
@@ -84,16 +89,16 @@ impl Drop for Placed {
 /// Where in a heap whose next free offset is `next` a buffer of `size`
 /// bytes goes (the offset, and the next free one after it); `None` if it
 /// does not fit.
-fn fit(next: u64, size: u64) -> Option<(u64, u64)> {
+fn fit(next: u64, size: u64, capacity: u64) -> Option<(u64, u64)> {
     let at = next.checked_next_multiple_of(ALIGN)?;
     let end = at.checked_add(size.checked_next_multiple_of(ALIGN)?)?;
-    (end <= HEAP).then_some((at, end))
+    (end <= capacity).then_some((at, end))
 }
 
 /// Whether one more heap may be made for a copy of `size` bytes, with
 /// `live` bytes of copies alive and `kept` bytes of heaps kept.
-fn may_grow(live: u64, kept: u64, size: u64) -> bool {
-    kept.saturating_add(HEAP)
+fn may_grow(live: u64, kept: u64, size: u64, capacity: u64) -> bool {
+    kept.saturating_add(capacity)
         <= live
             .saturating_add(size)
             .saturating_mul(2)
@@ -118,14 +123,19 @@ impl<H: Clone> Slabs<H> {
     /// A heap and an offset in it, never placed before, for a buffer of
     /// `size` bytes, made by `make` if the last does not hold it; `None`
     /// for a copy to commit on its own.
-    fn place(&mut self, size: u64, make: impl FnOnce() -> Option<H>) -> Option<(H, u64, Placed)> {
+    fn place(
+        &mut self,
+        size: u64,
+        capacity: u64,
+        make: impl FnOnce(u64) -> Option<H>,
+    ) -> Option<(H, u64, Placed)> {
         if size == 0 || size > LARGEST {
             return None;
         }
         let bytes = size.next_multiple_of(ALIGN);
         let counts = self.counts;
         if let Some(n) = self.now.as_mut()
-            && let Some((at, end)) = fit(n.next, bytes)
+            && let Some((at, end)) = fit(n.next, bytes, n.book.capacity)
         {
             n.next = end;
             counts.live.fetch_add(bytes, Relaxed);
@@ -133,17 +143,21 @@ impl<H: Clone> Slabs<H> {
                 book: n.book.clone(),
                 bytes,
             };
-            return Some((n.heap.clone(), at, placed));
+            let heap = n.heap.clone();
+            if end == n.book.capacity {
+                self.now = None;
+            }
+            return Some((heap, at, placed));
         }
         // The last heap is let go here: the copies in it hold it.
         self.now = None;
-        if !may_grow(counts.live.load(Relaxed), counts.kept.load(Relaxed), bytes) {
+        if !may_grow(counts.live.load(Relaxed), counts.kept.load(Relaxed), bytes, capacity) {
             return None;
         }
-        let heap = make()?;
-        counts.kept.fetch_add(HEAP, Relaxed);
-        let book = Arc::new(Book { counts });
-        let (at, end) = fit(0, bytes)?;
+        let (at, end) = fit(0, bytes, capacity)?;
+        let heap = make(capacity)?;
+        counts.kept.fetch_add(capacity, Relaxed);
+        let book = Arc::new(Book { counts, capacity });
         counts.live.fetch_add(bytes, Relaxed);
         let placed = Placed {
             book: book.clone(),
@@ -165,12 +179,26 @@ static SHARED_COUNTS: Counts = Counts {
     live: AtomicU64::new(0),
     kept: AtomicU64::new(0),
 };
-static SLABS: Mutex<Slabs<ID3D12Heap>> = Mutex::new(Slabs { counts: &COUNTS, now: None });
+// Serialize both producers' growth checks against one card budget.
+static SLABS: Mutex<[Slabs<ID3D12Heap>; 2]> =
+    Mutex::new([const { Slabs { counts: &COUNTS, now: None } }; 2]);
 static SHARED: Mutex<Slabs<ID3D12Heap>> = Mutex::new(Slabs { counts: &SHARED_COUNTS, now: None });
 
 /// A fresh range for an owned copy, or None to commit on its own.
 pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
-    SLABS.lock().unwrap_or_else(|e| e.into_inner()).place(size, || make(false))
+    place_gpu(size, false)
+}
+
+fn place_gpu(size: u64, uploaded: bool) -> Option<(ID3D12Heap, u64, Placed)> {
+    if size == 0 || size > LARGEST {
+        return None;
+    }
+    // Query the card before taking the placement lock. Retain the original
+    // single-bin placement on larger cards.
+    let tight = crate::cardmem::tight_budget();
+    let capacity = if tight { TIGHT_HEAP } else { HEAP };
+    SLABS.lock().unwrap_or_else(|e| e.into_inner())[usize::from(tight && uploaded)]
+        .place(size, capacity, |bytes| make(false, bytes))
 }
 
 /// Adapted from larpcity/larp#5400. Retain the heap on the resource
@@ -182,9 +210,9 @@ pub(crate) fn shadow_buffer(size: u64, shared: bool) -> Option<(windows::Win32::
         return None;
     }
     let (heap, offset, placed) = if shared {
-        SHARED.lock().unwrap_or_else(|e| e.into_inner()).place(size, || make(true))?
+        SHARED.lock().unwrap_or_else(|e| e.into_inner()).place(size, HEAP, |bytes| make(true, bytes))?
     } else {
-        place(size)?
+        place_gpu(size, true)?
     };
     let buffer = crate::host::host()?.uav_buffer_from(&heap, offset, size)?;
     if !crate::poolheap::hold(&buffer, &heap) {
@@ -210,11 +238,11 @@ fn properties(shared: bool) -> D3D12_HEAP_PROPERTIES {
     }
 }
 
-fn make(shared: bool) -> Option<ID3D12Heap> {
+fn make(shared: bool, capacity: u64) -> Option<ID3D12Heap> {
     let host = crate::host::host()?;
     let counts = if shared { &SHARED_COUNTS } else { &COUNTS };
     let desc = D3D12_HEAP_DESC {
-        SizeInBytes: HEAP,
+        SizeInBytes: capacity,
         Properties: properties(shared),
         Alignment: 0,
         Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
@@ -234,7 +262,7 @@ fn make(shared: bool) -> Option<ID3D12Heap> {
     tracing::debug!(
         shared,
         live_mb = counts.live.load(Relaxed) >> 20,
-        kept_mb = (counts.kept.load(Relaxed) + HEAP) >> 20,
+        kept_mb = (counts.kept.load(Relaxed) + capacity) >> 20,
         "host copies: a heap made for buffer copies"
     );
     Some(heap)
@@ -263,23 +291,23 @@ mod tests {
 
     #[test]
     fn copies_are_placed_one_after_another_on_64_kib() {
-        assert_eq!(fit(0, 1), Some((0, ALIGN)));
-        assert_eq!(fit(ALIGN, 3 * ALIGN), Some((ALIGN, 4 * ALIGN)));
-        assert_eq!(fit(ALIGN + 1, ALIGN), Some((2 * ALIGN, 3 * ALIGN)));
+        assert_eq!(fit(0, 1, HEAP), Some((0, ALIGN)));
+        assert_eq!(fit(ALIGN, 3 * ALIGN, HEAP), Some((ALIGN, 4 * ALIGN)));
+        assert_eq!(fit(ALIGN + 1, ALIGN, HEAP), Some((2 * ALIGN, 3 * ALIGN)));
     }
 
     #[test]
     fn a_copy_that_does_not_fit_asks_for_a_new_heap() {
-        assert_eq!(fit(HEAP - ALIGN, ALIGN), Some((HEAP - ALIGN, HEAP)));
-        assert_eq!(fit(HEAP - ALIGN, ALIGN + 1), None);
-        assert_eq!(fit(HEAP, 1), None);
-        assert_eq!(fit(u64::MAX - 1, ALIGN), None);
+        assert_eq!(fit(HEAP - ALIGN, ALIGN, HEAP), Some((HEAP - ALIGN, HEAP)));
+        assert_eq!(fit(HEAP - ALIGN, ALIGN + 1, HEAP), None);
+        assert_eq!(fit(HEAP, 1, HEAP), None);
+        assert_eq!(fit(u64::MAX - 1, ALIGN, HEAP), None);
     }
 
     #[test]
     fn the_largest_copy_fits_a_fresh_heap_many_times() {
         const { assert!(LARGEST <= HEAP / 16) };
-        assert_eq!(fit(0, LARGEST), Some((0, LARGEST)));
+        assert_eq!(fit(0, LARGEST, HEAP), Some((0, LARGEST)));
     }
 
     #[test]
@@ -289,19 +317,40 @@ mod tests {
             counts: c,
             now: None,
         };
-        let a = slabs.place(1, || Some(1)).unwrap();
-        let b = slabs.place(ALIGN + 1, || unreachable!()).unwrap();
+        let a = slabs.place(1, HEAP, |_| Some(1)).unwrap();
+        let b = slabs.place(ALIGN + 1, HEAP, |_| unreachable!()).unwrap();
         assert_eq!((a.0, a.1, b.0, b.1), (1, 0, 1, ALIGN));
         assert_eq!(
             (c.live.load(Relaxed), c.kept.load(Relaxed)),
             (3 * ALIGN, HEAP)
         );
-        assert!(slabs.place(LARGEST + 1, || unreachable!()).is_none());
+        assert!(slabs.place(LARGEST + 1, HEAP, |_| unreachable!()).is_none());
         drop((a, b));
         assert_eq!(c.live.load(Relaxed), 0);
         // The heap placed in now is still kept.
         assert_eq!(c.kept.load(Relaxed), HEAP);
         slabs.now = None;
+        assert_eq!(c.kept.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn uploaded_copies_can_retire_without_the_long_lived_gpu_copy() {
+        let c = counts();
+        let mut owned = Slabs { counts: c, now: None };
+        let mut uploads = Slabs { counts: c, now: None };
+        let keep = owned.place(ALIGN, TIGHT_HEAP, Some).unwrap();
+        for i in 0..4 {
+            let (capacity, offset, slot) = uploads.place(LARGEST, TIGHT_HEAP, Some).unwrap();
+            assert_eq!(capacity, TIGHT_HEAP);
+            assert_eq!(offset, i * LARGEST);
+            drop(slot);
+        }
+        assert!(uploads.now.is_none());
+        assert_eq!(c.kept.load(Relaxed), TIGHT_HEAP);
+        assert_eq!(c.live.load(Relaxed), ALIGN);
+        assert!(uploads.place(ALIGN, TIGHT_HEAP, |_| None).is_none());
+        assert_eq!(c.kept.load(Relaxed), TIGHT_HEAP);
+        drop((keep, owned));
         assert_eq!(c.kept.load(Relaxed), 0);
     }
 
@@ -321,7 +370,7 @@ mod tests {
         let (mut placed, mut committed, mut most) = (0, 0, 0);
         for n in 0..200_000u32 {
             alive.remove(&n);
-            match slabs.place(ALIGN, || Some(n)) {
+            match slabs.place(ALIGN, HEAP, |_| Some(n)) {
                 Some((_, _, p)) => {
                     placed += 1;
                     match life(n) {

@@ -2835,6 +2835,7 @@ mod tests {
                 unreplaced: OnceLock::new(),
                 quad: OnceLock::new(),
                 ambient: None,
+                probes: crate::ambient::ProbeWork::Normal,
             })
         };
         let vertex = shader("vertex");

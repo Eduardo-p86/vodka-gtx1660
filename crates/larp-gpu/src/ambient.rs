@@ -78,6 +78,9 @@ fn note_pass(line: std::fmt::Arguments<'_>) {
     }
 }
 
+mod probes;
+pub(crate) use probes::ProbeWork;
+
 /// Programs of the title the stand-in follows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Role {

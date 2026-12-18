@@ -80,6 +80,7 @@ pub(crate) struct Shader {
     /// A compute program the stand-in for the indirect light follows
     /// (`crate::ambient`).
     pub(crate) ambient: Option<crate::ambient::Role>,
+    pub(crate) probes: crate::ambient::ProbeWork,
 }
 
 impl std::fmt::Debug for Shader {
@@ -180,9 +181,16 @@ fn shared_shader(stage: &'static str, full: blake3::Hash, bytes: Cow<'_, [u8]>) 
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
             let cull = crate::cullfirst::on() && crate::cullfirst::of_container(stage, &bytes);
             let ambient = (stage == "compute").then(|| crate::ambient::role(&bytes)).flatten();
+            let hash = full.to_hex()[..16].to_owned();
+            let probes = if stage == "compute" {
+                crate::ambient::ProbeWork::classify(&hash)
+            } else {
+                crate::ambient::ProbeWork::Normal
+            };
             let shader = Arc::new(Shader {
                 stage,
-                hash: full.to_hex()[..16].to_owned(),
+                hash,
+                probes,
                 cull,
                 container: bytes.into_owned(),
                 builder_spilled: OnceLock::new(),
@@ -631,6 +639,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         unreplaced: OnceLock::new(),
         quad: OnceLock::new(),
         ambient: None,
+        probes: crate::ambient::ProbeWork::Normal,
     }))
 }
 
@@ -1418,7 +1427,7 @@ mod shed_tests {
         let _ = translated.set(normal);
         let quad_lock = OnceLock::new();
         let _ = quad_lock.set(quad);
-        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock, ambient: None }
+        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock, ambient: None, probes: crate::ambient::ProbeWork::Normal }
     }
     fn rebalance(t: &Translated) {
         if let Some(bytes) = t.dxil.lock().unwrap().take() {

@@ -25,13 +25,15 @@ use crate::dxbc::FourCC;
 use crate::gfx10::{self, Fields, Operand};
 use crate::native::{HwStage, NativeProgram};
 
-/// Which effects a translation leaves out.
+/// Per-program changes to screen effects and phone emission.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Strips {
     pub vignette: bool,
     pub gradient: bool,
     pub dof: bool,
     pub heat_haze: bool,
+    /// Additional exposure stops for the in-world phone display only.
+    pub phone_ev: u8,
 }
 
 impl Strips {
@@ -48,6 +50,7 @@ thread_local! {
             gradient: false,
             dof: false,
             heat_haze: false,
+            phone_ev: 0,
         })
     };
 }
@@ -483,6 +486,41 @@ fn ruled(native: &NativeProgram) -> bool {
     super::by_hash::code_rules(&native.code).next().is_some()
 }
 
+// Phone pass identified by thedanmaor in skuza-oss/vodka#3805 (GPL-3.0-or-later).
+// Check the size first so the common path never hashes an unrelated large shader.
+const PHONE_SIZE: usize = 9_616;
+const PHONE_HASH: u64 = 0x909d_7b7a_f414_d9e0;
+
+/// Both control-flow paths pack shared-exponent RGB. Raise the exponent only
+/// together with all six pairs of colour limits. Lowering those limits first
+/// keeps bright values from wrapping the five-bit exponent back to black.
+fn phone_emission(native: &NativeProgram, ev: u8) -> Vec<(usize, u32)> {
+    if native.stage != HwStage::Ps || !(1..=12).contains(&ev) {
+        return Vec::new();
+    }
+    let Ok(code) = gfx10::decode(&native.code) else {
+        return Vec::new();
+    };
+    let mut changes = Vec::with_capacity(14);
+    let mut counts = [0; 3];
+    for i in &code {
+        let (kind, value) = match (i.name(), i.words.as_slice()) {
+            (Some("v_lshl_add_u32"), [_, src, 0x1000_0000]) if (src >> 9) & 511 == 0x84 => {
+                (0, 0x1000_0000 + (u32::from(ev) << 27))
+            }
+            (Some("v_min_f32"), [_, 0x477d_e800]) => (1, 0x477d_e800 - (u32::from(ev) << 23)),
+            (Some("v_med3_f32"), [_, _, 0x477f_8000]) => (2, 0x477f_8000 - (u32::from(ev) << 23)),
+            _ => continue,
+        };
+        counts[kind] += 1;
+        changes.push((i.offset + 4 * (i.words.len() - 1), value));
+    }
+    if counts != [2, 6, 6] {
+        changes.clear();
+    }
+    changes
+}
+
 /// Every word `strips` changes in `native`: byte offset and replacement.
 /// All are found in the program as it was.
 fn patches(native: &NativeProgram, strips: Strips) -> Vec<(usize, u32)> {
@@ -502,6 +540,9 @@ fn patches(native: &NativeProgram, strips: Strips) -> Vec<(usize, u32)> {
     if strips.heat_haze {
         out.extend(heat_haze_patch(native));
     }
+    if strips.phone_ev != 0 {
+        out.extend(phone_emission(native, strips.phone_ev));
+    }
     out
 }
 
@@ -520,7 +561,12 @@ pub fn postfx_strips_for(container: &[u8], asked: Strips) -> Strips {
     const GRID: &[u8] = b"ComputeLuminanceBilateralGrid";
     let none = Strips::default();
     // (cheap tests first: this is asked of every shader while an effect is left out)
-    let composite = container.len() <= 16_384 && container.windows(9).any(|w| w == b"Composite");
+    let phone = asked.phone_ev != 0
+        && container.len() == PHONE_SIZE
+        && blake3::hash(container).as_bytes()[..8] == PHONE_HASH.to_be_bytes();
+    let composite = (asked.vignette || asked.gradient)
+        && container.len() <= 16_384
+        && container.windows(9).any(|w| w == b"Composite");
     let grid = asked.gradient
         && container.len() <= 65_536
         && container.windows(GRID.len()).any(|w| w == GRID);
@@ -540,7 +586,7 @@ pub fn postfx_strips_for(container: &[u8], asked: Strips) -> Strips {
     let heat_haze = asked.heat_haze
         && container.len() <= 16_384
         && container.windows(8).any(|w| w == b"HeatHaze");
-    if !asked.any() || !composite && !grid && !dof && !heat_haze {
+    if !composite && !grid && !dof && !heat_haze && !phone {
         return none;
     }
     let Ok(c) = Container::parse(container) else {
@@ -564,6 +610,11 @@ pub fn postfx_strips_for(container: &[u8], asked: Strips) -> Strips {
             }),
         dof: dof && has(&|p| !dof_clamps(p).is_empty()),
         heat_haze: heat_haze && has(&|p| heat_haze_patch(p).is_some()),
+        phone_ev: if phone && has(&|p| !phone_emission(p, asked.phone_ev).is_empty()) {
+            asked.phone_ev
+        } else {
+            0
+        },
     }
 }
 
@@ -577,30 +628,35 @@ mod tests {
     const WAIT: u32 = 0xbf8c_0000;
     const SCC1: u32 = 0xbf85_0000;
     const VIGNETTE: Strips = Strips {
+        phone_ev: 0,
         vignette: true,
         gradient: false,
         dof: false,
         heat_haze: false,
     };
     const GRADIENT: Strips = Strips {
+        phone_ev: 0,
         vignette: false,
         gradient: true,
         dof: false,
         heat_haze: false,
     };
     const DOF: Strips = Strips {
+        phone_ev: 0,
         vignette: false,
         gradient: false,
         dof: true,
         heat_haze: false,
     };
     const HEAT_HAZE: Strips = Strips {
+        phone_ev: 0,
         vignette: false,
         gradient: false,
         dof: false,
         heat_haze: true,
     };
     const ALL: Strips = Strips {
+        phone_ev: 0,
         vignette: true,
         gradient: true,
         dof: true,
@@ -651,6 +707,72 @@ mod tests {
             io: Default::default(),
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         }
+    }
+
+    #[test]
+    fn phone_exposure_preserves_bounds_and_rejects_partial_matches() {
+        let mut words = Vec::new();
+        for _ in 0..2 {
+            for _ in 0..3 {
+                words.extend([0x1e00_00ff, 65000f32.to_bits()]);
+                words.extend([0xd557_0000, 0x03fd_0100, 65408f32.to_bits()]);
+            }
+            words.extend([0xd746_0000, 0x03fd_0900, 0x1000_0000]);
+        }
+        words.push(ENDPGM);
+        let ps = program(HwStage::Ps, &words);
+        let edits = phone_emission(&ps, 9);
+        assert_eq!(edits.len(), 14);
+        for (at, value) in edits {
+            let prior = words[at / 4];
+            if prior == 0x1000_0000 {
+                assert_eq!(value, 11 << 27);
+            } else {
+                assert_eq!(f32::from_bits(value) * 512., f32::from_bits(prior));
+            }
+        }
+        assert!(phone_emission(&ps, 0).is_empty());
+        assert!(phone_emission(&ps, 13).is_empty());
+        assert!(phone_emission(&program(HwStage::Cs, &words), 9).is_empty());
+        words[1] = 1f32.to_bits();
+        assert!(phone_emission(&program(HwStage::Ps, &words), 9).is_empty());
+        let request = Strips { phone_ev: 9, ..Strips::default() };
+        assert!(!postfx_strips_for(&[0; PHONE_SIZE], request).any());
+    }
+
+    #[test]
+    #[ignore = "requires LARP_TEST_CREATED_SHADERS pointing to the local created-shaders.bin"]
+    fn phone_display_translation_from_local_cache() {
+        use std::io::{Read, Seek};
+        let mut file = std::fs::File::open(std::env::var_os("LARP_TEST_CREATED_SHADERS").unwrap()).unwrap();
+        let mut tag = [0; 8];
+        file.read_exact(&mut tag).unwrap();
+        assert_eq!(&tag, b"VICPSHD1");
+        let requested = Strips { phone_ev: 9, ..Strips::default() };
+        let mut matched = 0;
+        let mut len = [0; 4];
+        while file.read_exact(&mut len).is_ok() {
+            let size = u32::from_le_bytes(len);
+            if size as usize != PHONE_SIZE {
+                file.seek_relative(i64::from(size)).unwrap();
+                continue;
+            }
+            let mut bytes = [0; PHONE_SIZE];
+            file.read_exact(&mut bytes).unwrap();
+            let strips = postfx_strips_for(&bytes, requested);
+            if !strips.any() {
+                continue;
+            }
+            assert_eq!(strips, requested);
+            let original = super::super::translate(&bytes).unwrap();
+            let mut patched = with_postfx_strips(strips, || super::super::translate(&bytes)).unwrap();
+            assert_ne!(original.dxil, patched.dxil);
+            let path = super::super::validator::Validator::default_path().expect("dxil.dll");
+            let mut validator = super::super::validator::Validator::load(Some(&path)).unwrap();
+            validator.validate(&mut patched.dxil).unwrap();
+            matched += 1;
+        }
+        assert_eq!(matched, 1);
     }
 
     /// `s_buffer_load_dwordx4` (op 10) or `x16` (op 12) into `s[sdata..]`.

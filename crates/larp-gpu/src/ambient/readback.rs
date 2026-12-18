@@ -40,6 +40,8 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
     const FLOOR: usize = 450 * 1280 + 800;
     const FABRIC: usize = 500 * 1280 + 400;
     const THRESHOLD: usize = 560 * 1280 + 320;
+    const DISPLAY: usize = 620 * 1280 + 800;
+    const SHEET: usize = 620 * 1280 + 180;
     const GRAIN: usize = 600 * 1280 + 500;
     let warm = (19 << 6) | (17 << 17) | (15 << 27);
     let cool = grey(18) | (8 << 22); // RGB 8, 8, 10
@@ -193,6 +195,15 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             for x in 0..48 {
                 scene[GRAIN + x] = grey(11 + (x % 2) as u32);
             }
+            // Near display text and a reflection wider than both repair rings.
+            for y in 600..=640 {
+                let row = y * 1280;
+                distances[row + 760..row + 840].fill(0.25f32.to_bits());
+                distances[row + 140..row + 220].fill(0.016f32.to_bits());
+                scene[row + 140..row + 220].fill(grey(20));
+            }
+            scene[DISPLAY] = grey(18);
+            scene[DISPLAY + 1] = grey(10);
             // A warm shaft crossing a dark silhouette. The second half
             // models light loss in thick fog and an unaffected bright sign.
             for i in 0..STRIP {
@@ -723,6 +734,13 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 if open { grey(18) } else { grey(12) },
                 "oblique floor cluster survived indoors"
             );
+            assert_eq!(cleaned[DISPLAY], grey(18), "a near white glyph was erased");
+            assert_eq!(cleaned[DISPLAY + 1], grey(10), "the display lost dark contrast");
+            if open {
+                assert_eq!(cleaned[SHEET], grey(20));
+            } else if !porch {
+                assert!(cleaned[SHEET] < grey(14), "wide white patch exceeded four times the room median");
+            }
             let fabric = cleaned[FABRIC] & 2047;
             let floor = cleaned[THRESHOLD] & 2047;
             eprintln!("fabric={fabric:#x}, threshold={floor:#x}");

@@ -224,6 +224,7 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     // This pool starts before discovery, so unlike a batch it cannot cap
     // an excessive --jobs value by the number of containers in advance.
+    let report_skips = std::env::var_os("LARP_REPORT_SKIPS").is_some_and(|v| v == "1");
     let amd = emit::host_is_amd();
     let threads = worker_threads(jobs, logical, pipelines, amd, |n| n).min(logical.max(24));
     let slots = || larp_gpu::pipeline::compile_slots(threads);
@@ -247,13 +248,17 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
                 let before = Instant::now();
                 let raw = d3d12x::warm_container(&bytes);
                 let failed = raw.is_err();
-                let hash = pipelines.then(|| blake3::hash(&bytes).to_hex());
+                let hash = (pipelines || (failed && report_skips)).then(|| blake3::hash(&bytes).to_hex());
                 let id = hash.as_ref().map_or("", |hex| &hex[..16]);
                 let shader = if pipelines {
                     d3d12x::shader_replace::for_pipeline_check(&bytes, id, raw)
                 } else {
                     raw.map(|s| (s, None))
                 };
+                if report_skips && let Err(why) = &shader {
+                    let reason: String = why.lines().next().unwrap_or("").chars().take(150).collect();
+                    eprintln!("skipped {id} {reason}");
+                }
                 let shader_time = before.elapsed();
                 let mut pipeline_time = Duration::ZERO;
                 let mut made = None;

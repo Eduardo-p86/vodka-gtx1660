@@ -346,7 +346,17 @@ fn strips_of(depth_of_field: bool, vignette: bool, dark_edges: bool, heat_haze: 
         gradient: !dark_edges,
         dof: !depth_of_field,
         heat_haze: !heat_haze,
+        phone_ev: 0,
     }
+}
+
+// A real inline-ray-query device keeps the original phone exposure. The
+// GTX fallback can opt out with LARP_PHONE_GLOW=0. Ignore invalid overrides.
+fn phone_ev(nvidia: bool, queries: bool, value: Option<&str>) -> u8 {
+    if !nvidia || queries {
+        return 0;
+    }
+    value.and_then(|s| s.trim().parse::<u8>().ok()).filter(|&ev| ev <= 12).unwrap_or(9)
 }
 
 /// The screen effects left out, read once at the first translation (the settings ask before
@@ -373,7 +383,12 @@ pub(crate) fn postfx_asked() -> Strips {
                  the programs they change are translated without them"
             );
         }
-        asked
+        let phone_ev = phone_ev(
+            larp_shader::emit::host_nvidia(),
+            crate::rt::host_queries(),
+            std::env::var("LARP_PHONE_GLOW").ok().as_deref(),
+        );
+        Strips { phone_ev, ..asked }
     })
 }
 
@@ -405,6 +420,9 @@ fn postfx_key(rules: [u8; 32], strips: Strips) -> [u8; 32] {
         u8::from(strips.dof),
         u8::from(strips.heat_haze),
     ]);
+    if strips.phone_ev != 0 {
+        hasher.update(&[strips.phone_ev]);
+    }
     *hasher.finalize().as_bytes()
 }
 
@@ -421,6 +439,9 @@ fn stripped(container: &[u8], id: &'static str, strips: Strips, out: &Result<Hos
             error = %e,
             "screen effects left out: the program does not translate without them"
         ),
+        Ok(_) if strips.phone_ev != 0 => {
+            tracing::info!(hash, entry = id, stops = strips.phone_ev, "phone display emission adjusted");
+        }
         Ok(_) => tracing::debug!(hash, entry = id, ?strips, "screen effects left out of this program"),
     }
 }
@@ -722,6 +743,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn phone_display_only_on_nvidia_without_inline_queries() {
+        assert_eq!(phone_ev(true, false, None), 9);
+        assert_eq!(phone_ev(true, false, Some("0")), 0);
+        assert_eq!(phone_ev(true, false, Some(" 8 ")), 8);
+        assert_eq!(phone_ev(true, false, Some("13")), 9);
+        assert_eq!(phone_ev(false, false, Some("8")), 0);
+        assert_eq!(phone_ev(true, true, Some("8")), 0);
+    }
+
+    #[test]
     fn only_a_stripped_program_gets_a_key_of_its_own() {
         let none = Strips::default();
         // Nothing left out: the key part is the rules' own, as before the strips existed.
@@ -733,7 +764,9 @@ mod tests {
             postfx_key([7; 32], Strips { dof: true, ..none }),
             postfx_key([7; 32], Strips { heat_haze: true, ..none }),
             postfx_key([7; 32], Strips { vignette: true, gradient: true, ..none }),
-            postfx_key([7; 32], Strips { vignette: true, gradient: true, dof: true, heat_haze: true }),
+            postfx_key([7; 32], Strips { vignette: true, gradient: true, dof: true, heat_haze: true, ..none }),
+            postfx_key([7; 32], Strips { phone_ev: 8, ..none }),
+            postfx_key([7; 32], Strips { phone_ev: 9, ..none }),
         ];
         for (n, key) in keys.iter().enumerate() {
             assert_ne!(*key, [7; 32]);
@@ -755,7 +788,7 @@ mod tests {
         assert_eq!(strips_of(true, true, true, false), Strips { heat_haze: true, ..none });
         assert_eq!(
             strips_of(false, false, false, false),
-            Strips { vignette: true, gradient: true, dof: true, heat_haze: true }
+            Strips { vignette: true, gradient: true, dof: true, heat_haze: true, ..none }
         );
     }
 }

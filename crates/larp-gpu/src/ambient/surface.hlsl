@@ -181,8 +181,13 @@ float3 nearby(int2 p, float3 rgb, float y, float z, float base, float opening_vi
     if (lum > knee && neutral > 0.0) {
         float excess = lum - knee;
         float range = base * 1.35;
-        float limit = knee + excess * range / (range + excess);
-        result *= lerp(1.0, limit / lum, neutral * (1.0 - 0.65 * opening_view));
+        // A broad sun patch can fill both sample rings. Interpolating
+        // back to raw HDR used to restore 65% of that patch at 6 m.
+        // Fade the shoulder itself on distant panes, preserving contrast.
+        float pane = opening_view * (1.0 - smoothstep(0.010, 0.017, z));
+        float strength = neutral * (1.0 - 0.65 * pane);
+        float limit = knee + excess * range / (range + strength * excess);
+        result *= limit / lum;
     }
     return result;
 }
@@ -198,13 +203,18 @@ void filter_color(int2 p, inout float3 rgb, float4 room, float3 exposure) {
         // Monotone fill, anchored at black and at the room median. Keep
         // distant scenery out of the foreground lift and preserve hue.
         float z = depth.Load(int3(p, 0));
-        float foreground = smoothstep(0.008, 0.028, z);
+        float foreground = smoothstep(0.008, 0.028, z) * (1.0 - smoothstep(0.135, 0.20, z));
         float fill = rcp(0.19 + 0.81 * (y / base));
         rgb *= lerp(1.0, fill, foreground * indoor * exposure.y);
         return;
     }
     if (y <= 1.5 * base) return;
     float z = depth.Load(int3(p, 0));
+    // Reversed depth with the 0.1 m near plane used by the probe pass.
+    // A handheld display inside half a metre has isolated white strokes
+    // on a dark plane. The glare filter would replace them with the panel.
+    float world = 1.0 - smoothstep(0.135, 0.20, z);
+    if (world <= 0.0) return;
     // Under an awning, only correct nearby geometry. Water and sky
     // outside the railing retain the outdoor response.
     float cover = max(indoor, exposure.z * smoothstep(0.008, 0.020, z));
@@ -220,7 +230,7 @@ void filter_color(int2 p, inout float3 rgb, float4 room, float3 exposure) {
         // an already repaired patch on the floor just inside a doorway.
         float fixed_y = max(dot(repaired, LUMA), base * 0.25);
         float weight = near_surface * y / lerp(min(y, fixed_y), y, near_surface);
-        rgb = lerp(rgb, repaired, saturate(weight));
+        rgb = lerp(rgb, repaired, saturate(weight) * world);
     }
     // A glass pane has depth even when it shows the same sky as an open door.
     // Compress once, after the geometry blend. Blending unbounded HDR back
