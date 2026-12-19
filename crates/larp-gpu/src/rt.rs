@@ -1355,9 +1355,6 @@ fn ended(at: u64, gone: Option<Structure>) {
 /// [`SLABS`] and the positions' pool as the structures drop), and no lock of this module is held
 /// where the pager's are taken.
 pub(crate) fn released(at: usize, len: usize) {
-    if len != 0 {
-        crate::rtproxy::released(at as u64, at.saturating_add(len) as u64);
-    }
     if made().is_none() || len == 0 {
         return;
     }
@@ -1790,9 +1787,6 @@ pub(crate) fn block(size: u64, title: impl FnOnce(u64) -> u64) -> u64 {
 ///
 /// Without host ray tracing nothing here was made, and the title's function runs.
 pub(crate) fn freed(at: u64) -> bool {
-    if at != 0 {
-        crate::rtproxy::freed(at);
-    }
     if at == 0 || made().is_none() {
         return true;
     }
@@ -2345,69 +2339,6 @@ struct Job {
     sources: Vec<Source>,
 }
 
-// Adapted from nogueiraaaabb/aura v1.1.2 (GPL-3.0-or-later). The CPU grid uses the original
-// descriptors even when host DXR builds are disabled or unavailable.
-fn proxy_note(count: u64, descs: u64, stride: u64) {
-    if descs == 0 || !crate::rtproxy::voxels_on() {
-        return;
-    }
-    for i in 0..count {
-        let d = descs + i * stride;
-        if let Some(dest) = read::<u64>(d).filter(|&a| a != 0) {
-            proxy_send(dest, d + 8);
-        }
-    }
-}
-
-fn proxy_send(dest: u64, inputs: u64) {
-    let Ok(h) = header(inputs) else { return };
-    if h.count == 0 {
-        return;
-    }
-    if h.top {
-        static LAST_MS: AtomicU64 = AtomicU64::new(0);
-        static START: OnceLock<std::time::Instant> = OnceLock::new();
-        let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1;
-        let last = LAST_MS.load(Ordering::Relaxed);
-        if last != 0 && now.saturating_sub(last) < crate::rtproxy::top_every_ms() {
-            return;
-        }
-        if LAST_MS.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
-            return;
-        }
-        let count = h.count.min(1 << 16) as usize;
-        let mut instances = vec![[0u32; 16]; count];
-        // SAFETY: plain data of that many bytes.
-        let bytes = unsafe { std::slice::from_raw_parts_mut(instances.as_mut_ptr().cast::<u8>(), count * 64) };
-        if crate::host::read_title(h.descs as *const u8, bytes) {
-            crate::rtproxy::top(instances);
-        }
-        return;
-    }
-    let mut geos = Vec::new();
-    for i in 0..u64::from(h.count.min(MOST_GEOMETRIES)) {
-        let Ok(d) = describe(h.descs + i * 56, 0) else { continue };
-        let transform = (d.transform != 0)
-            .then(|| read::<[u32; 12]>(d.transform))
-            .flatten()
-            .map(|m| m.map(f32::from_bits));
-        geos.push(crate::rtproxy::Geo {
-            vb: d.vb,
-            vformat: d.vertex_format,
-            stride: d.stride,
-            vertices: d.vertices,
-            ib: d.ib,
-            iformat: d.index_format,
-            indices: d.indices,
-            swap: d.swap,
-            transform,
-        });
-    }
-    if !geos.is_empty() {
-        crate::rtproxy::bottom(dest, geos);
-    }
-}
-
 /// In place of the DLL's `BuildRaytracingAccelerationStructureBatched2X(list, count, descs)`:
 /// the title's asks for compacted sizes (the descriptions' post-build information) are
 /// answered from the host structures.
@@ -2418,7 +2349,6 @@ fn proxy_send(dest: u64, inputs: u64) {
 /// the scratch the title gave it ([`title_scratch`]).
 pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     let count = u64::from(count.min(4096));
-    proxy_note(count, descs as u64, 80);
     if off() {
         ready();
         answer_off(list, count, descs as u64);
@@ -2588,7 +2518,6 @@ fn answer_off(list: usize, count: u64, descs: u64) {
 /// cpu)`: full builds from the descriptions' inputs. Diagnostics builds also count the opaque
 /// bits of the dehydrated leaves against the geometries' flags ([`leaf_flags`]).
 pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const u64) {
-    proxy_note(u64::from(count.min(4096)), descs as u64, 48);
     if off() {
         ready();
         return;
@@ -2629,16 +2558,13 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
 /// copy is a clone, counted by why. The copy is made at its destination, in its block, when
 /// its size fits the range the title gave it ([`placed`]).
 pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
-    const COMPACT: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT.0 as u32;
-    const CLONE: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE.0 as u32;
-    if dest != source && dest != 0 && source != 0 && (mode == COMPACT || mode == CLONE) && crate::rtproxy::voxels_on() {
-        crate::rtproxy::copied(dest, source);
-    }
     if off() {
         ready();
         return;
     }
     let Some(ready) = ready() else { return };
+    const COMPACT: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT.0 as u32;
+    const CLONE: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE.0 as u32;
     C[C_CALL_COPIES].fetch_add(1, Ordering::Relaxed);
     // A self-clone leaves the structure in place. DXR copies require disjoint ranges.
     if mode == CLONE && dest == source {
@@ -5741,7 +5667,6 @@ static FAILURES_SEEN: AtomicU64 = AtomicU64::new(0);
 /// of the sites with a candidate body.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report(frames: f64) {
-    crate::rtproxy::report();
     let c: Vec<u64> = C.iter().map(|v| v.swap(0, Ordering::Relaxed)).collect();
     let pc: Vec<Vec<u64>> = P.iter().map(|p| p.iter().map(|v| v.swap(0, Ordering::Relaxed)).collect()).collect();
     let declared = std::mem::take(&mut *DECLARED.lock().unwrap_or_else(|e| e.into_inner()));

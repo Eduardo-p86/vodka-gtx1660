@@ -157,6 +157,52 @@ fn unresolved_growth_holds_the_fifo_until_allocation_is_known() {
 }
 
 #[test]
+fn failed_growth_reloads_only_the_gap_and_requires_every_slice() {
+    let mut store = Store::default();
+    let mut r = texture_array();
+    let (old, hashes) = show_base(&mut store, &mut r);
+    fresh(&mut r, (1, 2));
+    fail_allocation(&mut store, &mut r);
+    let delta = level_delta(&r, 0);
+    assert_eq!(delta, (0, 1));
+    fresh(&mut r, delta);
+    r.changes[0].issued = false;
+    r.changes[0].done.clear();
+    // Four entries. The title believes it holds three but only two
+    // are shown. Never cross into the whole-texture read path.
+    assert_eq!(recover_held(&mut r, 4, 2, 3, 4), None);
+    assert_eq!(r.changes[0].new, delta);
+    assert_eq!(recover_held(&mut r, 4, 1, 3, 4), Some(2));
+    let c = &mut r.changes[0];
+    assert_eq!(c.new, (0, 2));
+    c.done.extend([(0, 0), (0, 1), (1, 0)]);
+    c.issued = true;
+    assert_eq!(missing_pieces(c.shape.as_ref().unwrap(), c.new, &c.done), 1);
+    assert!(advance_ready(&mut store, HANDLE, &mut r).is_none());
+    assert!(r.changes.is_empty());
+    assert_base(&store, &r, &old, &hashes);
+}
+
+#[test]
+fn successful_or_pending_source_keeps_the_normal_growth_range() {
+    let mut store = Store::default();
+    let mut r = texture_2d();
+    show_base(&mut store, &mut r);
+    fresh(&mut r, (1, 2));
+    r.changes[0].issued = false;
+    r.changes[0].done.clear();
+    assert_eq!(recover_held(&mut r, 4, 1, 2, 3), None);
+    assert_eq!(r.changes[0].new, (1, 2));
+    r.changes[0].issued = true;
+    r.changes[0].open = 1;
+    fresh(&mut r, (0, 1));
+    r.changes[1].issued = false;
+    r.changes[1].done.clear();
+    assert_eq!(recover_held(&mut r, 4, 1, 3, 4), None);
+    assert_eq!(r.changes[1].new, (0, 1));
+}
+
+#[test]
 fn full_read_can_bridge_a_failed_growth_only_after_every_piece_lands() {
     let mut store = Store::default();
     let mut r = texture_2d();

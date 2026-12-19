@@ -812,12 +812,18 @@ fn commit_levels(t: &At, texinfo: usize, entry: Entry) {
         // 0x1443C48C1: whole -> in place, every level into the new handle.
         (entry.memory(), 0)
     };
-    // The layer may have the new level set on the card: then no read.
-    let wants = layer::wants_reads(handle);
+    // If a previous growth failed, the complete texture on the card may
+    // start later than the title expects. Reuse the usual growth reads
+    // from that boundary without changing the slot or residency counts.
+    let slices = class.slices();
+    let (wants, held) = if held != 0 && slices != 0 {
+        layer::growth_reads(handle, class.entries(), n, held, w)
+    } else {
+        (layer::wants_reads(handle), held)
+    };
     // 0x1443C4962
     let next = class.first(held + 1);
     let start = if held == 0 { 0 } else { class.offset(next) };
-    let slices = class.slices();
     if slices != 0 {
         let to = u32::from(class.offset(next)) << 12;
         let last = class.first(w);

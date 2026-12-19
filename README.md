@@ -23,31 +23,37 @@ $game = (Read-Host 'Game folder / Pasta do jogo').Trim('"')
 
 **PT-BR** Cada execução cria uma pasta em `%LOCALAPPDATA%\VODKA\logs` com as saídas, o código de saída e a localização dos registros de falha. Procure o erro antes da primeira mensagem `BacktraceBreakpad`. Remova caminhos pessoais, identificadores e URLs de envio dos trechos que compartilhar. Não publique arquivos de despejo de memória.
 
-## Native Test 7 — Sunlight and reflections / Luz solar e reflexos
+## Native Test 8 — Texture recovery / Recuperação de texturas
 
 ### English
 
-**Native Test 7** targets white speckles around windows and bedding, bright stripes on floors and the blue tint on nearby characters on GTX cards without inline ray queries.
+**Native Test 8** addresses the slowdown and dark outdoor lighting reported in Test 7 on the GTX 1660. It restores the complete Test 6 lighting path, including both matching Tier 1.0 shaders. The CPU scene grid, the extra solar ray march and the close-range daylight cutoff from Test 7 are removed. The phone brightness adjustment stays in place.
 
-- Empty lighting probes now write neutral values. Fallback reflections blend nearby light samples, which helps keep the floor from mirroring a bright sky indoors.
-- A low-priority CPU worker builds a coarse map of nearby geometry. The sun pass checks for obstructions in this map, and the ambient and fog passes limit skylight in enclosed spaces. Missing or stale maps automatically fall back to the previous visibility estimate.
-- The phone display adjustment stays in place. This update keeps your render resolution, texture profile and XeSS settings. It does not change the frame generation multiplier.
+- A failed 2D texture upgrade can leave a gap in the next request. The loader now requests those missing levels when the current texture is a safe source. It keeps the previous complete image until every required slice is ready.
+- Nearby detail can recover after the streaming budget shrinks. This requires an uninterrupted interval without refused requests, enough pool space and VRAM within target. Existing safeguards still apply under load.
+- Texture compaction avoids repeating a scan that freed nothing for up to three frames. A pressure change or a significant occupancy change brings the next check forward.
+- The expanded F9 panel shows `Mip drop N/M/F` when the engine controls texture streaming. `P2/4  0/1/1` means pressure level 2 of 4, requesting zero detail levels removed nearby and one removed at medium and far distances. It describes requests, not measured residency.
 
-**Update** by extracting the complete ZIP into a separate folder. Keep `vodka.exe`, `launch-gtx1660.ps1` and `shader-replace` together. Keep existing saves and caches. Game files and vendor runtimes are separate.
+**Updating from Test 7** requires the complete ZIP, including `shader-replace`. Extract to a separate folder and keep your saves, cache and existing graphics settings. The render resolution, texture preset and XeSS frame generation settings are unchanged. Game files and vendor runtimes are separate.
 
-Synthetic D3D12 tests on a GTX 1660 covered a roof, an opening, a camera shift and indoor lighting. The grid uses 0.5 m cells and can miss thin objects or darken small openings. It adds CPU and GPU work. In-game appearance and FPS are unverified. For comparison, set `LARP_SOFT_RT_VOXELS=0` to disable the grid or `LARP_AMBIENT_SPECULAR_FILL=0` to restore directional fallback reflections before launching.
+The texture recovery regression was reproduced offline. Synthetic D3D12 tests on a GTX 1660 cover textures and lighting. Gameplay, sustained FPS and the appearance of individual scenes remain unverified. Test 6 lighting can still show bright areas near some windows.
 
 ### Português do Brasil
 
-O **Native Test 7** trata dos pontos brancos nas janelas e na cama, das faixas claras no piso e do tom azulado nos personagens próximos em placas GTX sem suporte a consultas de raios em linha.
+O **Native Test 8** trata da lentidão e do escurecimento em áreas externas relatados no Teste 7 na GTX 1660. A iluminação volta ao conjunto completo do Teste 6, incluindo os dois shaders Tier 1.0 correspondentes. Saem a grade calculada na CPU, a etapa adicional de rastreamento do sol e o corte da luz externa perto da câmera. O ajuste de brilho do celular foi mantido.
 
-- Amostras de iluminação vazias agora recebem valores neutros. Quando falta um reflexo, o motor combina amostras de luz próximas para reduzir o brilho do céu no piso de ambientes internos.
-- Uma tarefa de baixa prioridade usa a CPU para mapear paredes, telhados e outros objetos próximos. O motor consulta esse mapa para identificar o que bloqueia o sol e limitar a luz do céu e a névoa em ambientes fechados. Se o mapa faltar ou ficar desatualizado, o motor volta à estimativa anterior de visibilidade.
-- Mantém o ajuste de brilho do celular, a resolução de renderização, o perfil de texturas e as configurações do XeSS e da geração de quadros.
+- Quando uma falha de alocação deixa uma textura 2D incompleta, o motor volta a pedir os níveis que faltam se a textura atual puder ser reaproveitada. A imagem anterior fica visível até que todas as partes necessárias estejam prontas.
+- O detalhe próximo pode voltar após a redução do orçamento de texturas. É preciso passar um intervalo sem recusas, ter folga na memória de texturas e estar dentro da meta de VRAM. As proteções continuam ativas sob carga.
+- Quando uma varredura não libera memória, o motor pode esperar até três quadros antes de repetir o trabalho. Mudanças de pressão ou de ocupação relevante antecipam a verificação.
+- O painel completo do F9 exibe `Mip drop N/M/F` quando o motor controla o carregamento das texturas. Por exemplo, `P2/4  0/1/1` indica pressão 2 de 4 e pedidos com detalhe completo de perto e um nível a menos nas distâncias média e longa. O painel mostra o que foi pedido. O carregamento ainda pode estar em andamento.
 
-**Para atualizar**, extraia o ZIP completo em uma pasta separada. Mantenha `vodka.exe`, `launch-gtx1660.ps1` e `shader-replace` juntos. Preserve seus saves e caches. O jogo e as bibliotecas dos fabricantes são fornecidos à parte.
+**Para atualizar do Teste 7**, extraia o ZIP completo em uma pasta separada, incluindo `shader-replace`. Preserve os saves, o cache e as configurações atuais. A resolução, o perfil de texturas e a geração de quadros XeSS permanecem iguais. O jogo e as bibliotecas dos fabricantes são fornecidos à parte.
 
-Os testes sintéticos em Direct3D 12 na GTX 1660 cobriram teto, abertura, movimento de câmera e luz interna. A grade usa células de 50 cm, pode ignorar objetos finos ou escurecer vãos pequenos e acrescenta trabalho à CPU e à GPU. O visual e o FPS em jogo ainda precisam de validação. Para comparar, defina `LARP_SOFT_RT_VOXELS=0` para desativar a grade ou `LARP_AMBIENT_SPECULAR_FILL=0` para recuperar o cálculo direcional dos reflexos antes de iniciar.
+A falha de recuperação de detalhe foi reproduzida em teste. Os testes sintéticos em Direct3D 12 na GTX 1660 cobrem texturas e iluminação. O visual das cenas e o FPS em partida ainda precisam de validação. A iluminação do Teste 6 ainda pode deixar áreas claras perto de algumas janelas.
+
+## Native Test 7 — Superseded / Substituído
+
+The experimental lighting in Test 7 was reverted in Test 8. A iluminação experimental do Teste 7 foi revertida no Teste 8.
 
 **Credits / Créditos** — Selected GPL engine changes adapted from [AURA v1.1.2](https://github.com/nogueiraaaabb/aura/tree/v1.1.2) by nogueira and contributors, including Darner lighting and [KevinVenancio’s Primary Gather fix](https://github.com/nogueiraaaabb/aura/pull/55).
 
@@ -175,10 +181,10 @@ Key modifications in this repository:
 
 **Testing alongside R5** — Extract the test ZIP into its own folder. Keep your current installation and settings for comparison.
 
-1. Download **`vodka-gtx1660-v0.7.0-r5-native.7-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.7).
+1. Download **`vodka-gtx1660-v0.7.0-r5-native.8-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.7-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.8-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -211,7 +217,7 @@ A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (i
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.7-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.7).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.8-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -263,7 +269,7 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.7-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.8-portable
 cargo build --locked --release -p larp
 ```
 

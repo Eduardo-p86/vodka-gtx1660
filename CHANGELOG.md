@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.8] - 2026-12-19
+
+- Restore Test 6 lighting and both Tier 1.0 shaders after Test 7 reports of slow frames and outdoor darkening.
+- Recover missing in-place texture levels after a failed upgrade. Keep the complete texture visible if any slice is missing.
+- Allow nearby detail to recover after the streaming budget contracts, with space and refusal safeguards.
+- Skip redundant compaction scans and index large lists of sparse heaps. Show requested near, middle and far mip reductions in the F9 panel.
+- Keep the phone display adjustment, resolution, texture and XeSS settings. Replace the complete package when updating from Test 7.
+
 ## [0.7.0-gtx1660.5-native.7] - 2026-12-19
 
 - Adapt AURA v1.1.2 and KevinVenancio's #55 for GTX. Write neutral empty probe values and blend local light for fallback reflections.

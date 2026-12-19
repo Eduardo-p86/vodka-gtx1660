@@ -650,11 +650,6 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    // Keep scene-grid movement independent of the frame generation mode.
-    let camera = CAMERA_SOURCE.get().and_then(|read| read());
-    if crate::rtproxy::voxels_on() && let Some(view) = camera {
-        crate::rtproxy::note_camera(view.matrix);
-    }
     if generated_each() == 0 && !crate::xefg::presents() && !crate::framewarp::wants_inputs() {
         return;
     }
@@ -700,7 +695,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         depth_inverted: d.depth_inverted,
         vectors_jittered: d.vectors_jittered,
         vectors_at_output: d.vectors_at_output,
-        camera,
+        camera: CAMERA_SOURCE.get().and_then(|read| read()),
         consumed: crate::framewarp::snapshot_consumed(),
     };
     if crate::framewarp::active() {

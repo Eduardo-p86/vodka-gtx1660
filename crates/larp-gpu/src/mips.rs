@@ -638,6 +638,7 @@ pub(crate) struct Mips {
     /// By the address of their bytes.
     buffers: BTreeMap<usize, Buffer>,
     store: Store,
+    last_empty_scan: Option<CompactScan>,
 }
 
 static MIPS: Mutex<Option<Mips>> = Mutex::new(None);
@@ -899,6 +900,46 @@ pub fn wants_reads(handle: u64) -> bool {
         Ok(r) => kept_check() || !r.changes.back().is_some_and(|c| !c.issued && c.found),
         Err(_) => true,
     })
+}
+
+/// Plan an in-place growth before its first read. Return whether to read
+/// and the count of entries that can actually be retained on the card.
+pub fn growth_reads(handle: u64, entries: u32, whole: u32, held: u32, wanted: u32) -> (bool, u32) {
+    with_mips(|m| {
+        let Ok(r) = mip_record(m, handle) else { return (true, held) };
+        if r.changes.back().is_some_and(|c| !c.issued && c.found) {
+            return (kept_check(), held);
+        }
+        (true, recover_held(r, entries, whole, held, wanted).unwrap_or(held))
+    })
+}
+
+// A failed growth advances the target but leaves the last complete source
+// in place. Widen the read and the required pieces together. A queued
+// predecessor can still replace the source, so leave that case alone.
+fn recover_held(r: &mut Record, entries: u32, whole: u32, held: u32, wanted: u32) -> Option<u32> {
+    if !r.shown_whole || r.changes.len() != 1 || r.range.kind != Kind::InPlace
+        || r.range.shifted || r.range.cpu_read || wanted <= held || wanted > entries
+    {
+        return None;
+    }
+    let base = r.shown.as_ref()?.0;
+    let actual = entries.checked_sub(base)?;
+    // Stay within the in-place entries and the four class offset slots.
+    if actual <= whole || actual >= held || base > 4 {
+        return None;
+    }
+    let c = r.changes.front_mut()?;
+    let layout = c.shape.as_ref()?.layout();
+    if c.issued || c.open != 0 || !c.done.is_empty() || c.found
+        || c.new != (entries - wanted, entries - held)
+        || layout.desc.dimension != larp_formats::texture::Dimension::Tex2d
+        || base >= layout.desc.mips
+    {
+        return None;
+    }
+    c.new.1 = base;
+    Some(actual)
 }
 
 /// The front end made no read of `len` bytes for a change answered from
@@ -2384,9 +2425,12 @@ pub(crate) fn submission() {
     if LAST_TRIM_FRAME.load(Relaxed) == frame || LAST_TRIM_FRAME.swap(frame, Relaxed) == frame {
         return;
     }
-    with_mips(|m| m.store.trim());
+    let previous = with_mips(|m| {
+        m.store.trim();
+        m.last_empty_scan
+    });
     if compact_enabled() {
-        check_compaction();
+        check_compaction(frame, previous);
     }
 }
 
@@ -2435,6 +2479,51 @@ const COMPACT_MOST_REFUSED: u32 = 4;
 /// Since the start: textures moved and their bytes, kept ones dropped from
 /// sparse heaps, moves refused.
 static COMPACTED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static COMPACT_RUNS: AtomicU64 = AtomicU64::new(0);
+static COMPACT_SKIPS: AtomicU64 = AtomicU64::new(0);
+
+/// A scan that freed nothing can skip at most three frames. Handles may
+/// settle even when occupancy is unchanged, so always retry on the fourth.
+#[derive(Clone, Copy)]
+struct CompactScan {
+    frame: u64,
+    pooled: u64,
+    taken: u64,
+    pressure: u32,
+    over_target: bool,
+    over_budget: bool,
+    excess: u64,
+}
+
+impl CompactScan {
+    fn can_wait(self, last: Self, always: bool) -> bool {
+        !always
+            && matches!(self.frame.wrapping_sub(last.frame), 1..=3)
+            && self.pooled == last.pooled
+            && self.taken.abs_diff(last.taken) < 4 << 20
+            && self.pressure == last.pressure
+            && self.over_target == last.over_target
+            && self.over_budget == last.over_budget
+            && self.excess.saturating_sub(last.excess) < 4 << 20
+    }
+}
+
+/// Build the index outside MIPS. Keep the allocator's least-full-first
+/// order and avoid allocating an index for small candidate lists.
+fn sparse_rank(sparse: &[u64]) -> impl Fn(u64) -> Option<usize> + '_ {
+    // At 16 heaps a linear scan was still faster than hashing the heap ID.
+    let index = (sparse.len() > 24).then(|| {
+        let mut index = HashMap::with_capacity(sparse.len());
+        for (rank, &heap) in sparse.iter().enumerate() {
+            index.entry(heap).or_insert(rank);
+        }
+        index
+    });
+    move |heap| match &index {
+        Some(index) => index.get(&heap).copied(),
+        None => sparse.iter().position(|&h| h == heap),
+    }
+}
 
 /// Whether the compaction runs ([`compact`]): on, unless
 /// `LARP_COMPACT_TEXTURES=0`.
@@ -2472,29 +2561,45 @@ fn single_plane_subresources(desc: &D3D12_RESOURCE_DESC) -> Option<u32> {
 /// Heap statistics take allocator locks. Check pressure first and sample
 /// fragmentation without holding up streaming workers on the handles lock.
 /// The move itself always rechecks the live handles and the allocator.
-fn check_compaction() {
+fn check_compaction(frame: u64, previous: Option<CompactScan>) {
     static COMPACT_ALWAYS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let always = *COMPACT_ALWAYS.get_or_init(|| {
         std::env::var("LARP_COMPACT_TEXTURES")
             .is_ok_and(|v| v.trim().eq_ignore_ascii_case("always"))
     });
-    let figures = crate::cardmem::figures().map(|f| (f.used, f.target()));
-    let Some(card_over) = compaction_pressure(figures, always) else { return };
+    let figures = crate::cardmem::figures();
+    let Some(card_over) = compaction_pressure(figures.map(|f| (f.used, f.target())), always) else { return };
     let Some([_, pooled, all, taken_all]) = crate::texheap::block_usage() else { return };
     let taken = taken_all.saturating_sub(all.saturating_sub(pooled));
     if !crate::texheap::compaction_wanted(pooled, taken, crate::texheap::block(), card_over) {
+        return;
+    }
+    let scan = CompactScan {
+        frame,
+        pooled,
+        taken,
+        pressure: crate::cardmem::pressure_level(),
+        over_target: card_over,
+        over_budget: figures.is_some_and(|f| f.over_budget()),
+        excess: figures.map_or(0, |f| f.used.saturating_sub(f.target())),
+    };
+    if previous.is_some_and(|last| scan.can_wait(last, always)) {
+        COMPACT_SKIPS.fetch_add(1, Relaxed);
         return;
     }
     let Some((sparse, free)) = crate::texheap::sparse(SPARSE_MILLI, COMPACT_HEAPS) else { return };
     if sparse.is_empty() || free == 0 {
         return;
     }
+    let rank = sparse_rank(&sparse);
     // Under pressure we can retry on the next frame if a worker is
     // publishing a change. Never stall a submission for optional upkeep.
     if let Ok(mut guard) = MIPS.try_lock()
         && let Some(m) = guard.as_mut()
     {
-        compact(m, &sparse);
+        COMPACT_RUNS.fetch_add(1, Relaxed);
+        let progress = compact(m, rank);
+        m.last_empty_scan = (!progress).then_some(scan);
     }
 }
 
@@ -2506,9 +2611,8 @@ fn compaction_pressure(figures: Option<(u64, u64)>, always: bool) -> Option<bool
     }
 }
 
-fn compact(m: &mut Mips, sparse: &[u64]) {
-    let Some(host) = crate::host::host() else { return };
-    let rank = |heap: u64| sparse.iter().position(|&h| h == heap);
+fn compact(m: &mut Mips, rank: impl Fn(u64) -> Option<usize>) -> bool {
+    let Some(host) = crate::host::host() else { return false };
     // Kept textures there go first: nothing shows them.
     let frame = crate::frame::current();
     let dropped = m.store.drop_where(frame, |s| rank(s.hosted.heap()).is_some());
@@ -2588,6 +2692,7 @@ fn compact(m: &mut Mips, sparse: &[u64]) {
     }
     COMPACTED[0].fetch_add(moved as u64, Relaxed);
     COMPACTED[1].fetch_add(bytes, Relaxed);
+    moved != 0 || dropped != 0
 }
 
 /// The compaction since the start (the budget's line, `crate::cardmem`):
@@ -3705,6 +3810,11 @@ pub(crate) fn remade(n: u64) {
 /// premises found wrong since the start, when one of the counts moved since
 /// the line last said them.
 pub(crate) fn line(frames: f64) {
+    let runs = COMPACT_RUNS.swap(0, Relaxed);
+    let skipped = COMPACT_SKIPS.swap(0, Relaxed);
+    if runs != 0 || skipped != 0 {
+        tracing::info!(runs, skipped, "mip compaction scans since the last report");
+    }
     #[cfg(feature = "diagnostics")]
     {
         let c: [f64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed) as f64 / frames);
@@ -3878,7 +3988,43 @@ mod row_tests {
 
 #[cfg(test)]
 mod kept_limit_tests {
-    use super::{compaction_pressure, kept_limit};
+    use super::{CompactScan, compaction_pressure, kept_limit, sparse_rank};
+
+    #[test]
+    fn empty_compaction_retries_and_wakes_on_pressure_or_occupancy_changes() {
+        let last = CompactScan {
+            frame: 10,
+            pooled: 256 << 20,
+            taken: 128 << 20,
+            pressure: 1,
+            over_target: false,
+            over_budget: false,
+            excess: 0,
+        };
+        let next = CompactScan { frame: 11, ..last };
+        assert!(next.can_wait(last, false));
+        assert!(CompactScan { frame: 13, taken: last.taken + 1, ..last }.can_wait(last, false));
+        assert!(!CompactScan { frame: 14, ..last }.can_wait(last, false));
+        assert!(!next.can_wait(last, true));
+        assert!(!CompactScan { pressure: 2, ..next }.can_wait(last, false));
+        assert!(!CompactScan { over_target: true, ..next }.can_wait(last, false));
+        assert!(!CompactScan { over_budget: true, ..next }.can_wait(last, false));
+        assert!(!CompactScan { excess: 4 << 20, ..next }.can_wait(last, false));
+        assert!(!CompactScan { pooled: 240 << 20, ..next }.can_wait(last, false));
+        assert!(!CompactScan { taken: 124 << 20, ..next }.can_wait(last, false));
+        assert!(!CompactScan { taken: 132 << 20, ..next }.can_wait(last, false));
+    }
+
+    #[test]
+    fn sparse_lookup_keeps_first_rank_for_small_and_indexed_lists() {
+        let heaps = std::array::from_fn::<_, 64, _>(|i| 10 * ((i as u64 * 7) % 31 + 1));
+        for sparse in [&heaps[..4], &heaps[..24], &heaps[..25], &heaps[..]] {
+            let rank = sparse_rank(sparse);
+            for heap in heaps.into_iter().chain([0, 100]) {
+                assert_eq!(rank(heap), sparse.iter().position(|&h| h == heap));
+            }
+        }
+    }
 
     #[test]
     fn heap_scans_require_pressure_or_an_explicit_override() {

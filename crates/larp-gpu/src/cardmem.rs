@@ -288,7 +288,8 @@ pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
 /// Stepped once a frame: up one level after [`RAISE_FRAMES`] frames in a row
 /// with refusals at the pool's budget or the card's use past its target;
 /// down one after a calm of [`LOWER_FRAMES`] frames (no refusals, the pool
-/// under nine tenths of its budget, the card under its target), the calm
+/// normally below 90%, or below 94% to recover close detail when
+/// the card is within its target), the calm
 /// asked for doubling each time a lowering is undone soon after
 /// ([`BOUNCE_FRAMES`]), up to [`MOST_BOUNCES`] doublings. A card with room
 /// stays at level 0: nothing changes there.
@@ -359,7 +360,13 @@ impl Pressure {
             return None;
         }
         self.hot = 0;
-        if s.pool_milli >= 900 || (s.card_over && self.level <= CARD_OVER_MOST) {
+        // An elastic pool can contract after 300 calm frames, before the
+        // 450-frame recovery. Do not pin nearby textures to the coarsest
+        // band just because that smaller denominator crosses 90%. Require
+        // card headroom, >6% pool headroom and the entire quiet interval.
+        // At level 2 nearby textures are already whole.
+        let near_recovery = self.level > CARD_OVER_MOST && !s.card_over && s.pool_milli < 940;
+        if (s.pool_milli >= 900 && !near_recovery) || (s.card_over && self.level <= CARD_OVER_MOST) {
             // Full but taking what it asks: hold.
             self.calm = 0;
             return None;
@@ -492,9 +499,14 @@ pub fn texture_drop_placed() {
     TEXTURE_DROP_PLACED.store(true, Relaxed);
 }
 
-/// The texture detail's line for the menu: empty when it takes effect.
+/// True when the layer can request texture bands.
+pub(crate) fn texture_drop_active() -> bool {
+    TEXTURE_DROP_PLACED.load(Relaxed)
+}
+
+/// Empty when the layer controls the requested texture detail.
 pub fn texture_drop_status() -> String {
-    if TEXTURE_DROP_PLACED.load(Relaxed) {
+    if texture_drop_active() {
         String::new()
     } else {
         "not in effect: the title's band choice is not the layer's on this build".to_owned()
@@ -811,6 +823,36 @@ mod tests {
         let levels = run(&mut p, OVER, 1_000_000);
         assert_eq!(levels.last(), Some(&CARD_OVER_MOST));
         assert!(levels.iter().all(|&l| l >= CARD_OVER_MOST));
+    }
+
+    #[test]
+    fn nearby_textures_recover_after_the_elastic_budget_contracts() {
+        let mut p = Pressure::default();
+        assert_eq!(run(&mut p, PRESSED, RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
+        let roomy = Sample { refused: 0, pool_milli: 1300 * 1000 / 1600, card_over: false };
+        // The pool shrinks after 300 frames. Demand has not increased.
+        assert!(run(&mut p, roomy, 300).is_empty());
+        let smaller = Sample { pool_milli: 1300 * 1000 / 1400, ..roomy };
+        assert_eq!(run(&mut p, smaller, LOWER_FRAMES * 2 - 300), [3, 2]);
+        assert_eq!(adaptive_drop(p.level, 3), 0);
+        // Near detail recovers without also restoring distant detail in a tight pool.
+        assert!(run(&mut p, smaller, 10_000).is_empty());
+        assert_eq!(p.level, 2);
+        assert_eq!(run(&mut p, roomy, LOWER_FRAMES * 2), [1, 0]);
+    }
+
+    #[test]
+    fn near_recovery_requires_room_and_a_full_refusal_free_interval() {
+        let mut p = Pressure::default();
+        run(&mut p, PRESSED, RAISE_FRAMES * MOST_PRESSURE);
+        let quiet = Sample { refused: 0, pool_milli: 928, card_over: false };
+        for busy in [Sample { card_over: true, ..quiet }, Sample { pool_milli: 950, ..quiet }] {
+            assert!(run(&mut p, busy, 10_000).is_empty());
+        }
+        assert!(run(&mut p, quiet, LOWER_FRAMES - 1).is_empty());
+        assert_eq!(p.step(Sample { refused: 1, ..quiet }), None);
+        assert!(run(&mut p, quiet, LOWER_FRAMES - 1).is_empty());
+        assert_eq!(p.step(quiet), Some(3));
     }
 
     #[test]

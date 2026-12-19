@@ -835,23 +835,6 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             assert!(hi - lo < 0.002, "white probe noise survived indoors");
         }
         assert!(miss.iter().all(|p| *p > 0 && *p < grey(12)));
-        if sky && opening {
-            // The centre is a 2 m subject under an open sky. Adjacent
-            // inputs alternate between an empty probe and maximum white.
-            if gtx_lighting() {
-                for &p in &diffuse[CENTER..CENTER + 2] {
-                    assert!((red_rgb9e5(p) - 0.125 * SHARE).abs() < 0.003,
-                        "sky probe changed the close subject's light");
-                }
-            }
-            if specular_fill() {
-                // Uniform radiance should give the same local fill over a
-                // zero-depth window and the wall. The directional fallback
-                // would halve the glass value due to the missing depth.
-                assert_eq!(miss[24 * 640 + 320], miss[180 * 640 + 320],
-                    "depth edge survived in the non-directional reflection fill");
-            }
-        }
         for rgba in screen.chunks_exact(4) {
             assert_eq!(rgba[0], grey(11));
             if sky {

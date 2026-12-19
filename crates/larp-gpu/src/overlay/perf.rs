@@ -611,6 +611,13 @@ mod sampler {
         bytes as f64 / f64::from(1u32 << 30)
     }
 
+    // Current request policy, not the residency of a specific texture.
+    // Do not call band_drop here: it counts the title's requests.
+    fn mip_policy_row(pressure: u32, drop: u32) -> Row {
+        let [near, mid, far] = [3, 2, 1].map(|b| b.min(drop.max(crate::cardmem::adaptive_drop(pressure, b))));
+        line("Mip drop N/M/F", format!("P{pressure}/4  {near}/{mid}/{far}"), Tone::Value)
+    }
+
     fn vram_rows(used: u64, target: Option<u64>, budget: u64) -> [Row; 2] {
         let tone = if used > budget { Tone::Fixed } else { Tone::Value };
         let used = gb(used);
@@ -815,6 +822,9 @@ mod sampler {
             if let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups()) {
                 let target = crate::cardmem::figures().map(|f| f.target());
                 rows.extend(vram_rows(g[0][1], target, g[0][0]));
+                if crate::cardmem::texture_drop_active() {
+                    rows.push(mip_policy_row(crate::cardmem::pressure_level(), crate::cardmem::texture_drop()));
+                }
                 memory(&mut rows, g[0][0], g[0][1]);
                 if g[1][1] >= 1 << 29 {
                     let tone = if g[1][1] > g[1][0] { Tone::Fixed } else { Tone::Value };
@@ -875,6 +885,15 @@ mod sampler {
             assert_eq!(rows[0].spans[1].tone, Tone::Value);
             let rows = vram_rows(8 << 30, None, 9 << 30);
             assert_eq!(rows[0], line("VRAM", "used 8.0 GB", Tone::Value));
+        }
+
+        #[test]
+        fn mip_policy_respects_detail_and_available_bands() {
+            let row = mip_policy_row(2, 0);
+            assert_eq!(row.spans[1].text, "P2/4  0/1/1");
+            assert_eq!(mip_policy_row(0, 1).spans[1].text, "P0/4  1/1/1");
+            assert_eq!(mip_policy_row(4, 0).spans[1].text, "P4/4  2/2/1");
+            assert!(row.spans[0].text.len() < row.spans[1].column as usize);
         }
 
         #[test]
