@@ -23,6 +23,34 @@ $game = (Read-Host 'Game folder / Pasta do jogo').Trim('"')
 
 **PT-BR** Cada execução cria uma pasta em `%LOCALAPPDATA%\VODKA\logs` com as saídas, o código de saída e a localização dos registros de falha. Procure o erro antes da primeira mensagem `BacktraceBreakpad`. Remova caminhos pessoais, identificadores e URLs de envio dos trechos que compartilhar. Não publique arquivos de despejo de memória.
 
+## Native Test 7 — Sunlight and reflections / Luz solar e reflexos
+
+### English
+
+**Native Test 7** targets white speckles around windows and bedding, bright stripes on floors and the blue tint on nearby characters on GTX cards without inline ray queries.
+
+- Empty lighting probes now write neutral values. Fallback reflections blend nearby light samples, which helps keep the floor from mirroring a bright sky indoors.
+- A low-priority CPU worker builds a coarse map of nearby geometry. The sun pass checks for obstructions in this map, and the ambient and fog passes limit skylight in enclosed spaces. Missing or stale maps automatically fall back to the previous visibility estimate.
+- The phone display adjustment stays in place. This update keeps your render resolution, texture profile and XeSS settings. It does not change the frame generation multiplier.
+
+**Update** by extracting the complete ZIP into a separate folder. Keep `vodka.exe`, `launch-gtx1660.ps1` and `shader-replace` together. Keep existing saves and caches. Game files and vendor runtimes are separate.
+
+Synthetic D3D12 tests on a GTX 1660 covered a roof, an opening, a camera shift and indoor lighting. The grid uses 0.5 m cells and can miss thin objects or darken small openings. It adds CPU and GPU work. In-game appearance and FPS are unverified. For comparison, set `LARP_SOFT_RT_VOXELS=0` to disable the grid or `LARP_AMBIENT_SPECULAR_FILL=0` to restore directional fallback reflections before launching.
+
+### Português do Brasil
+
+O **Native Test 7** trata dos pontos brancos nas janelas e na cama, das faixas claras no piso e do tom azulado nos personagens próximos em placas GTX sem suporte a consultas de raios em linha.
+
+- Amostras de iluminação vazias agora recebem valores neutros. Quando falta um reflexo, o motor combina amostras de luz próximas para reduzir o brilho do céu no piso de ambientes internos.
+- Uma tarefa de baixa prioridade usa a CPU para mapear paredes, telhados e outros objetos próximos. O motor consulta esse mapa para identificar o que bloqueia o sol e limitar a luz do céu e a névoa em ambientes fechados. Se o mapa faltar ou ficar desatualizado, o motor volta à estimativa anterior de visibilidade.
+- Mantém o ajuste de brilho do celular, a resolução de renderização, o perfil de texturas e as configurações do XeSS e da geração de quadros.
+
+**Para atualizar**, extraia o ZIP completo em uma pasta separada. Mantenha `vodka.exe`, `launch-gtx1660.ps1` e `shader-replace` juntos. Preserve seus saves e caches. O jogo e as bibliotecas dos fabricantes são fornecidos à parte.
+
+Os testes sintéticos em Direct3D 12 na GTX 1660 cobriram teto, abertura, movimento de câmera e luz interna. A grade usa células de 50 cm, pode ignorar objetos finos ou escurecer vãos pequenos e acrescenta trabalho à CPU e à GPU. O visual e o FPS em jogo ainda precisam de validação. Para comparar, defina `LARP_SOFT_RT_VOXELS=0` para desativar a grade ou `LARP_AMBIENT_SPECULAR_FILL=0` para recuperar o cálculo direcional dos reflexos antes de iniciar.
+
+**Credits / Créditos** — Selected GPL engine changes adapted from [AURA v1.1.2](https://github.com/nogueiraaaabb/aura/tree/v1.1.2) by nogueira and contributors, including Darner lighting and [KevinVenancio’s Primary Gather fix](https://github.com/nogueiraaaabb/aura/pull/55).
+
 ## Native Test 6 — Indoor lighting / Iluminação em interiores
 
 ## English
@@ -147,10 +175,10 @@ Key modifications in this repository:
 
 **Testing alongside R5** — Extract the test ZIP into its own folder. Keep your current installation and settings for comparison.
 
-1. Download **`vodka-gtx1660-v0.7.0-r5-native.6-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.6).
+1. Download **`vodka-gtx1660-v0.7.0-r5-native.7-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.7).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.6-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.7-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -183,7 +211,7 @@ A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (i
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.6-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.6).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.7-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.7).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -235,7 +263,7 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.6-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.7-portable
 cargo build --locked --release -p larp
 ```
 

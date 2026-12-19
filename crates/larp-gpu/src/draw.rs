@@ -4303,6 +4303,19 @@ impl State {
             let mut arrays = [None; larp_shader::emit::sites::RTAS_VIEWS as usize];
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
                 for &(slot, param) in views {
+                    if srv && slot == crate::shader_replace::SUN_GRID && compute
+                        && stage.shader.hash == crate::shader_replace::SUN_PROGRAM && !crate::rt::host_queries()
+                    {
+                        let grid = crate::rtproxy::voxels_address(list);
+                        if !root_srv_at(&mut self.sent, list, grid, param, compute) {
+                            return false;
+                        }
+                        static FIRST: std::sync::Once = std::sync::Once::new();
+                        static READY: std::sync::Once = std::sync::Once::new();
+                        let event = if grid.is_some() { &READY } else { &FIRST };
+                        event.call_once(|| crate::ambient::note_pass(format_args!("GTX SunGrid bound={}", grid.is_some())));
+                        continue;
+                    }
                     if srv && slot == larp_shader::emit::SLOT_MEMORY {
                         // Ours: the directory of title memory by address.
                         if let Some(m) = &memory {

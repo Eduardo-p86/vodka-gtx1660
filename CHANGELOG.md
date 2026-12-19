@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.7] - 2026-12-19
+
+- Adapt AURA v1.1.2 and KevinVenancio's #55 for GTX. Write neutral empty probe values and blend local light for fallback reflections.
+- Use a camera-relative CPU voxel grid for nearby sunlight occlusion and indoor skylight limits. Discard stale grids and retain the Tier 1.0 miss path.
+- Add Direct3D 12 coverage for sun visibility, camera shifts and reflection fill, plus a DXC check for the packaged primary gather.
+- Keep the existing phone adjustment, render resolution, XeSS and texture settings. Update the executable and shader directory together.
+
 ## [0.7.0-gtx1660.5-native.6] - 2026-12-18
 
 - Restore the primary, irradiance cache and distant shadow writers skipped in Test 5. Keep both material tile barriers. Log each group once after dispatch.

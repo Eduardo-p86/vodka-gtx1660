@@ -27,8 +27,8 @@
 //! screen-space march resolves take the light seen on screen; the others
 //! find nothing, and `CS_RayMiss_<8hex>_*` gives each the sky's light
 //! (indoors 10 to 30 times the room's: floors, eyes and glass shine). Right
-//! after that program the same estimate, taken along the reflected direction
-//! and damped by [`REFLECTED`], is put in its place ([`Role::Miss`]); the
+//! after that program the local light, damped by [`REFLECTED`], is put
+//! in its place ([`Role::Miss`]). GTX uses the non-directional mean. The
 //! screen-space resolve that comes next writes what it found over it.
 //! After that write, `Role::ScreenSpace` rolls off indoor highlights without
 //! replacing the screen-space detail or changing open-sky reflections.
@@ -49,6 +49,7 @@
 //! `LARP_AMBIENT_SHADE=<strength>,<radius in metres>` sets the creases.
 //! `LARP_AMBIENT_AIR=<scale|off>` scales indoor volumetric fog caps (default [`AIR_CAP`]).
 //! `LARP_AMBIENT_SPECULAR=<share>` sets the reflection stand-in scale (default [`REFLECTED`]).
+//! `LARP_AMBIENT_SPECULAR_FILL=0` restores directional miss reflections on GTX.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
@@ -235,6 +236,22 @@ fn reflected_level() -> f32 {
     *SPECULAR.get_or_init(|| parse_reflected(std::env::var("LARP_AMBIENT_SPECULAR").ok().as_deref()))
 }
 
+fn gtx_lighting() -> bool {
+    larp_shader::emit::host_nvidia() && !crate::rt::host_queries()
+}
+
+fn parse_specular_fill(gtx: bool, value: Option<&str>) -> bool {
+    match value.map(str::trim) {
+        Some("0") => false,
+        Some("1") => true,
+        _ => gtx,
+    }
+}
+
+fn specular_fill() -> bool {
+    parse_specular_fill(gtx_lighting(), std::env::var("LARP_AMBIENT_SPECULAR_FILL").ok().as_deref())
+}
+
 /// The share of the estimate with `LARP_AMBIENT` unset: balanced for GTX 1660
 /// so backlit indoor characters remain legible without washing out rooms.
 const SHARE: f32 = 1.05;
@@ -317,7 +334,7 @@ pub(crate) fn depth_read(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 }
 
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=10, b0), DescriptorTable(SRV(t0), UAV(u0)), UAV(u1), UAV(u2)"
+#define RS "RootConstants(num32BitConstants=11, b0), DescriptorTable(SRV(t0), UAV(u0)), UAV(u1), UAV(u2)"
 #define CX 32
 #define CY 18
 #define CELLS (CX * CY)
@@ -326,7 +343,7 @@ const SOURCE: &str = r#"
 cbuffer Set : register(b0) {
     float level; float constant; float strength; float radius;
     float near; float tan_y; uint width; uint height;
-    float follow; float most;
+    float follow; float most; float scene_open;
 };
 // The composite pass binds its pre-fog colour snapshot here instead.
 Texture2D<float4> input_image : register(t0);
@@ -456,7 +473,13 @@ void enclosure(uint gi : SV_GroupIndex) {
         float share = s_sky[0].x / max(s_sky[0].y, 1e-6);
         float roof = smoothstep(0.45, 0.90, s_sky[0].w / (3.0 * CX));
         share *= 1.0 - 0.92 * roof * (1.0 - smoothstep(0.25, 0.50, share));
+        // The screen can be almost all sky while the camera is still
+        // under a roof. Bound the estimate with the CPU grid above the
+        // camera. No grid (-1) and open streets retain the depth result.
+        // Limit both raw and smoothed shares so fog and HDR agree.
+        if (scene_open >= 0.0) share = min(share, scene_open * 0.22 + scene_open * scene_open * 0.78);
         float now = smoothstep(0.05, 0.22, share);
+        if (scene_open >= 0.0) now = min(now, scene_open);
         float4 was = cells[3 * CELLS + 1];
         float rate = now > was.x ? 0.18 : 0.06;
         float open = was.a > 0.0 ? lerp(was.x, now, rate) : now;
@@ -465,6 +488,7 @@ void enclosure(uint gi : SV_GroupIndex) {
         // leaking into diffuse light, reflections and late fog together.
         // Fade the history ceiling below the sky detection threshold.
         open = min(open, smoothstep(0.0, 0.05, share));
+        if (scene_open >= 0.0) open = min(open, scene_open);
         float root_mean = s_sky[0].z / CELLS;
         cells[3 * CELLS + 1] = float4(open, share, root_mean * root_mean, 1.0);
     }
@@ -530,7 +554,7 @@ float outdoor_share() {
     return state.a > 0.0 ? saturate(state.x) : 1.0;
 }
 
-#if defined(REFLECT) || defined(SCREEN)
+#if defined(REFLECT) || defined(REFLECT_FILL) || defined(SCREEN)
 RWTexture2D<float3> reflected : register(u0);
 // A continuous shoulder above the local exposure. No neighbourhood reads:
 // an in-place UAV pass must never read a pixel another thread might change.
@@ -556,16 +580,33 @@ void screen(uint3 at : SV_DispatchThreadID) {
 }
 #endif
 
-#ifdef REFLECT
-// Each texel of the reflections' image (half the picture's size): the light
-// the points around send along the reflected direction, as `raise` takes it
-// along the normal; `level` is the share.
+#if defined(REFLECT) || defined(REFLECT_FILL)
+// Half-resolution reflection fallback. Both variants write every texel
+// and apply the same exposure limits before the screen-space resolve.
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void reflect_light(uint3 at : SV_DispatchThreadID) {
     uint w, h;
     reflected.GetDimensions(w, h);
     if (at.x >= w || at.y >= h) return;
+#ifdef REFLECT_FILL
+    // Adapted from AURA v1.1.2 / Darner, ambient.rs bound_light (GPL-3.0-or-later).
+    // Fill every miss texel before SSR. Grazing floors magnify errors in
+    // depth-derived normals. Interpolate only the non-directional components
+    // of the existing probes to avoid visible 160x90 blocks in motion.
+    float2 g = (float2(at.xy) + 0.5) * float2(PX, PY) / float2(w, h) - 0.5;
+    int2 g0 = int2(floor(g));
+    float2 f = frac(g);
+    float3 local = 0.0;
+    [unroll]
+    for (int k = 0; k < 4; k++) {
+        int2 q = clamp(g0 + int2(k & 1, k >> 1), int2(0, 0), int2(PX, PY) - 1);
+        uint at0 = (q.y * PX + q.x) * 3;
+        float2 b = float2(k & 1 ? f.x : 1 - f.x, k >> 1 ? f.y : 1 - f.y);
+        local += (b.x * b.y) * float3(points[at0].w, points[at0 + 1].w, points[at0 + 2].w);
+    }
+    float3 found = lerp(local, cells[CELLS].rgb, 0.2) * level;
+#else
     float2 size = float2(width, height);
     int2 p = int2((float2(at.xy) + 0.5) * size / float2(w, h));
     float3 c = seen(p, size);
@@ -606,6 +647,7 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
     float3 found = all + 1.25 * float3(dot(sr.xyz, ray), dot(sg.xyz, ray), dot(sb.xyz, ray)) / sum;
     found = clamp(found, 0.15 * all, 1.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.45) * level;
+#endif
     float room_luma = max(dot(cells[CELLS].rgb, LUMA), 0.02);
     float max_refl = room_luma * 1.5;
     float fl = dot(found, LUMA);
@@ -614,7 +656,7 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
 }
 #endif
 
-#ifdef RAISE
+#if defined(RAISE) || defined(RAISE_GTX)
 RWTexture2D<uint> light : register(u0);
 float3 unpack(uint v) {
     // RGB9E5 has an integral shared exponent. All scale factors here
@@ -701,6 +743,13 @@ void raise(uint3 at : SV_DispatchThreadID) {
     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
     found = clamp(found, 0.2 * all, 2.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+#ifdef RAISE_GTX
+    // AURA v1.1.2 / Darner by_place bounds light on close figures to
+    // the estimate. Use the same closed-room path up to 2 m, fading
+    // back to the outdoor probe over 3 m to retain distant daylight.
+    // This keeps a bright sky behind a subject from tinting its skin.
+    outside *= smoothstep(2.0, 5.0, c.z);
+#endif
     // The old probe has exactly zero weight throughout a closed room.
     [branch] if (outside <= 0.0) {
         light[p] = pack(found);
@@ -904,8 +953,8 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let place = pipeline("PLACE", s!("place"))?;
     let enclosure = pipeline("PLACE", s!("enclosure"))?;
     let gather = pipeline("GATHER", s!("gather"))?;
-    let raise = pipeline("RAISE", s!("raise"))?;
-    let reflect = pipeline("REFLECT", s!("reflect_light"))?;
+    let raise = pipeline(if gtx_lighting() { "RAISE_GTX" } else { "RAISE" }, s!("raise"))?;
+    let reflect = pipeline(if specular_fill() { "REFLECT_FILL" } else { "REFLECT" }, s!("reflect_light"))?;
     let screen = pipeline("SCREEN", s!("screen"))?;
     let air3 = pipeline("AIR3", s!("air3"))?;
     let air4 = pipeline("AIR4", s!("air4"))?;
@@ -1088,7 +1137,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     };
     let [strength, radius] = shade();
     let floats = [level, constant, strength, radius, 0.1, 0.45];
-    let mut words = [0u32; 10];
+    let mut words = [0u32; 11];
     for (to, v) in words.iter_mut().zip(floats) {
         *to = v.to_bits();
     }
@@ -1099,6 +1148,18 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
     let fresh = role == Role::Radiance && !KEPT.load(Ordering::Relaxed);
     words[8] = (if fresh { 1.0f32 } else { 0.04f32 }).to_bits();
     words[9] = 2.5f32.to_bits();
+    // AURA 1.1.2, by_place: use the camera's view of the sky to reject
+    // false outdoor light. A missing grid must never darken the scene.
+    let scene_open = if matches!(role, Role::Resolve | Role::ResolveCheckerboard | Role::Miss)
+        && crate::rtproxy::voxels_on()
+    {
+        crate::rtproxy::outdoors().filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0))
+    } else { None };
+    if let Some(open) = scene_open {
+        static GRID: Once = Once::new();
+        GRID.call_once(|| note_pass(format_args!("GTX enclosure grid ready, open={open:.2}")));
+    }
+    words[10] = scene_open.unwrap_or(-1.0).to_bits();
     list.keep(&pass.views);
     list.keep(&pass.cells);
     list.keep(&pass.points);
@@ -1118,7 +1179,7 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
         uav_barrier(l, image);
         l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         l.SetComputeRootSignature(&pass.root);
-        l.SetComputeRoot32BitConstants(0, 10, words.as_ptr().cast(), 0);
+        l.SetComputeRoot32BitConstants(0, words.len() as u32, words.as_ptr().cast(), 0);
         l.SetComputeRootDescriptorTable(1, table);
         l.SetComputeRootUnorderedAccessView(2, pass.cells.GetGPUVirtualAddress());
         l.SetComputeRootUnorderedAccessView(3, pass.points.GetGPUVirtualAddress());
@@ -1190,6 +1251,8 @@ pub(crate) fn after(list: &HostList, role: Role, image: &ID3D12Resource, depth: 
 
 #[cfg(test)]
 mod readback;
+#[cfg(test)]
+mod voxel_test;
 
 #[cfg(test)]
 mod tests {
@@ -1233,6 +1296,11 @@ mod tests {
         assert_eq!(parse_reflected(Some("0")), 0.0);
         assert_eq!(parse_reflected(Some("-1")), REFLECTED);
         assert_eq!(parse_reflected(Some("nan")), REFLECTED);
+        assert!(parse_specular_fill(true, None));
+        assert!(!parse_specular_fill(true, Some(" 0 ")));
+        assert!(!parse_specular_fill(false, None));
+        assert!(parse_specular_fill(false, Some("1")));
+        assert!(parse_specular_fill(true, Some("invalid")));
     }
 
     #[test]
@@ -1323,7 +1391,9 @@ mod tests {
             ("PLACE", s!("enclosure")),
             ("GATHER", s!("gather")),
             ("RAISE", s!("raise")),
+            ("RAISE_GTX", s!("raise")),
             ("REFLECT", s!("reflect_light")),
+            ("REFLECT_FILL", s!("reflect_light")),
             ("SCREEN", s!("screen")),
             ("AIR3", s!("air3")),
             ("AIR4", s!("air4")),

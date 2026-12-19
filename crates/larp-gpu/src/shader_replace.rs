@@ -859,6 +859,11 @@ pub fn for_pipeline_check(
     }
 }
 
+// Reserved only for the Tier 1.0 irradiance sun pass. Other programs
+// retain their normal title bindings at the same register.
+pub(crate) const SUN_GRID: u8 = 247;
+pub(crate) const SUN_PROGRAM: &str = "f607780aa8e502d0";
+
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
@@ -885,6 +890,11 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
                 b.kind == kind && b.space == ROOT_CBV_SPACE && (b.lower..=b.upper).contains(&u32::from(slot))
             })
         };
+        if is_tier10 && stage == "compute" && hash == SUN_PROGRAM
+            && binds(4, SUN_GRID) && !with.root_srvs.contains(&SUN_GRID)
+        {
+            with.root_srvs.push(SUN_GRID);
+        }
         with.root_srvs.retain(|&s| !is_rtas_slot(s) && (s != SLOT_MEMORY || binds(4, s)));
         with.root_uavs.retain(|&s| {
             (s != SLOT_FAULTS && s != SLOT_RT_COUNTS && !crate::rt::is_positions_slot(s)) || binds(7, s)

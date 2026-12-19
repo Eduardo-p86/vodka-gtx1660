@@ -49,10 +49,14 @@ cbuffer _36_38 : register(b0, space0)
     float4 _38_m0[5] : packoffset(c0);
 };
 
+#ifdef GTX_VOXEL_SUN
+#include "../tier10/voxel_sun.hlsli"
+#else
 // The host top level of structure view 0 (table at root parameter 1, dword 32; site 1).
 uniform RaytracingAccelerationStructure _31 : register(t248, space1);
 // The host top level of structure view 1 (table at root parameter 1, dword 24; site 2).
 uniform RaytracingAccelerationStructure _32 : register(t249, space1);
+#endif
 
 // The views the code takes from the view heap by index, typed as the translation's handles.
 Buffer<float4> heap_Buffer_float4(uint i) { Buffer<float4> r = ResourceDescriptorHeap[i]; return r; }
@@ -67,9 +71,11 @@ struct SPIRV_Cross_Input
     uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
+#ifndef GTX_VOXEL_SUN
 groupshared uint _42[512];
 static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _619;
 static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_FRONT_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _715;
+#endif
 
 void comp_main()
 {
@@ -207,6 +213,10 @@ void comp_main()
         float _580 = 0.0f - asfloat(heap_ByteAddressBuffer(_512).Load<uint>((min(((_530 < _521) ? 276u : _530), 2147483584u) >> 2u) * 4 + 0));
         float _581 = 0.0f - asfloat(heap_ByteAddressBuffer(_512).Load<uint>((min(((_522 < _521) ? 272u : _522), 2147483584u) >> 2u) * 4 + 0));
         float _582 = 0.0f - asfloat(heap_ByteAddressBuffer(_512).Load<uint>((min(((_538 < _521) ? 280u : _538), 2147483584u) >> 2u) * 4 + 0));
+#ifdef GTX_VOXEL_SUN
+        // Both walks follow the same segment, so use the camera-relative grid once.
+        uint _724 = uint(sun_blocked(float3(_433, _432, _434), float3(_581, _580, _582), _570));
+#else
         uint _583 = (countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)) << 2u) >> 2u;
         _42[_583] = 4294967295u;
         bool _626;
@@ -276,6 +286,7 @@ void comp_main()
             }
             _724 = uint(_722);
         }
+#endif
         uint _729 = asuint(asfloat(table_lists.Load<uint>((_549 >> 2u) * 4 + 0)));
         bool _731 = (_729 >> 31u) != 0u;
         uint _735 = min((_731 ? 606783u : _729), 999999u);

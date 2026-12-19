@@ -81,6 +81,7 @@ $saved = @{}
 foreach ($key in @(
     'LARP_CACHE_DIR', 'LARP_DATA_DIR', 'LARP_XESS_FG', 'LARP_AMBIENT', 'LARP_AMBIENT_SHADE',
     'LARP_AMBIENT_AIR', 'LARP_AMBIENT_SPECULAR', 'LARP_MIP_BIAS', 'LARP_PHONE_GLOW',
+    'LARP_AMBIENT_SPECULAR_FILL', 'LARP_SOFT_RT_VOXELS',
     'LARP_CARD_COPIES_MB', 'LARP_MAPPED_WINDOWS_MB', 'LARP_TEX_BLOCK_MB'
 )) {
     $val = [Environment]::GetEnvironmentVariable($key, 'Process')

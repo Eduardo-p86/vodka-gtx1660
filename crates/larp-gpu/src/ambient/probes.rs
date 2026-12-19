@@ -9,6 +9,7 @@ use std::sync::Once;
 pub(crate) enum ProbeWork {
     Normal,
     Primary,
+    PrimaryGather,
     Irradiance,
     Distant,
     MaterialTiles,
@@ -17,6 +18,7 @@ pub(crate) enum ProbeWork {
 impl ProbeWork {
     pub(crate) fn classify(hash: &str) -> Self {
         match hash {
+            "3592426e3e9142d8" => Self::PrimaryGather,
             // RegisterAllocationRequests and UpdateVirtualTable.
             "14264103296aa43a" | "715da27a0501263f" => Self::Primary,
             "e07a678d3f79d4cd" | "5ff1c28eb25904c0" | "b58eb3ca6ee46427" | "f607780aa8e502d0"
@@ -42,6 +44,7 @@ impl ProbeWork {
 
     pub(crate) fn finish(self, list: &HostList) {
         self.order_tiles(list);
+        static GATHER: Once = Once::new();
         static PRIMARY: Once = Once::new();
         static IRRADIANCE: Once = Once::new();
         static DISTANT: Once = Once::new();
@@ -49,6 +52,7 @@ impl ProbeWork {
         let first = match self {
             Self::Normal => return,
             Self::Primary => &PRIMARY,
+            Self::PrimaryGather => &GATHER,
             Self::Irradiance => &IRRADIANCE,
             Self::Distant => &DISTANT,
             Self::MaterialTiles => &MATERIAL,
@@ -73,6 +77,7 @@ mod tests {
     #[test]
     fn track_fallback_writers_without_ordering_unrelated_passes() {
         for (kind, ids) in [
+            (Work::PrimaryGather, &["3592426e3e9142d8"][..]),
             (Work::Primary, &["14264103296aa43a", "715da27a0501263f"][..]),
             (
                 Work::Irradiance,
