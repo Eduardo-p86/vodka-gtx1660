@@ -66,6 +66,7 @@ fn enqueue(r: &mut Record, new: (u32, u32)) -> &mut Change {
         done: BTreeSet::new(),
         name: Some(Name { first, ..BASE }),
         found: false,
+        read_failed: false,
         found_hashes: None,
         hashes: Hashes::new(),
     });

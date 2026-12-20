@@ -23,6 +23,24 @@ $game = (Read-Host 'Game folder / Pasta do jogo').Trim('"')
 
 **PT-BR** Cada execução cria uma pasta em `%LOCALAPPDATA%\VODKA\logs` com as saídas, o código de saída e a localização dos registros de falha. Procure o erro antes da primeira mensagem `BacktraceBreakpad`. Remova caminhos pessoais, identificadores e URLs de envio dos trechos que compartilhar. Não publique arquivos de despejo de memória.
 
+## Native Test 8.4 — Canopy shadows and texture fallback / Sombras sob árvores e recuperação de texturas
+
+### English
+
+The 8.3 shadow correction needed a visible horizon. This test also checks for shaded and sunlit surfaces a few metres away, so a downward view or a tree canopy can still trigger it. It lifts deep shadows, limits extreme foreground brightness in those scenes and reduces glare through bright windows. It keeps the XeSS Quality and 2× frame generation settings.
+
+If a 2D texture read fails before a complete image is available, VODKA now looks in its texture cache for a complete copy with matching identity and format. It can use a coarser level until a valid detailed read arrives. The optional lighting log counts these events under `cached_fallbacks`. The original read error remains visible. If the cache is empty and the archive contains missing data, the game files still need integrity verification.
+
+Extract the complete ZIP in a separate folder. Keep the existing profile and saves. Check the same shaded street and balcony door in daylight. In-game performance and the appearance of individual scenes still need confirmation.
+
+### Português do Brasil
+
+A correção de sombras da 8.3 dependia de um horizonte visível. A 8.4 também procura superfícies ao sol e à sombra a alguns metros da câmera. Assim, o ajuste pode funcionar sob árvores ou com a câmera apontada para o chão. Ele recupera detalhes escuros, limita o excesso de brilho em primeiro plano nessas cenas e reduz o clarão nas janelas. Mantém XeSS Qualidade e geração de quadros 2×.
+
+Se uma leitura de textura 2D falhar antes de haver uma imagem completa, o VODKA procura no cache uma cópia completa da mesma textura e do mesmo formato. Pode usar um nível de detalhe menor até receber dados válidos em alta resolução. O contador `cached_fallbacks` do registro opcional de iluminação mostra quantas vezes isso aconteceu. O erro de leitura continua visível. Se faltarem dados no arquivo e no cache, ainda será preciso verificar a integridade da instalação.
+
+Extraia o ZIP completo em outra pasta. Preserve seu perfil e seus saves. Compare a mesma rua à sombra e a porta da varanda durante o dia. O desempenho e a aparência das cenas ainda precisam de confirmação no jogo.
+
 ## Native Test 8.3 — Outdoor shadows / Sombras externas
 
 ### English
@@ -231,10 +249,10 @@ Key modifications in this repository:
 
 **Testing alongside R5** — Extract the test ZIP into its own folder. Keep your current installation and settings for comparison.
 
-1. Download **`vodka-gtx1660-v0.7.0-r5-native.8.3-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.3).
+1. Download **`vodka-gtx1660-v0.7.0-r5-native.8.4-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.4).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.8.3-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.8.4-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -267,7 +285,7 @@ A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (i
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.8.3-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.3).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.8.4-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.4).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -319,7 +337,7 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.8.3-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.8.4-portable
 cargo build --locked --release -p larp
 ```
 

@@ -57,6 +57,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
         (true, false, true, false),
         (true, true, false, false),
         (true, false, false, true),
+        (false, false, false, true),
     ] {
         let porch = sky && backlit;
         eprintln!("scene sky={sky}, backlit={backlit}, opening={opening}, road={road}");
@@ -208,7 +209,16 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             if road {
                 // Sunlit geometry below an open horizon. The same shadow
                 // value at three depths should change only in the foreground.
-                distances[..100 * 1280].fill(0);
+                if sky {
+                    distances[..100 * 1280].fill(0);
+                } else {
+                    // Looking down under a canopy. A quarter of the view
+                    // is shaded pavement, with no sky along the top edge.
+                    scene[180 * 1280..350 * 1280].fill(grey(8));
+                    distances[180 * 1280..350 * 1280].fill(0.018f32.to_bits());
+                    // Warm foreground material, distinct from neon.
+                    scene[CENTER + 187] = (19 << 6) | (18 << 17) | (18 << 27);
+                }
                 scene[CENTER + 180..CENTER + 184]
                     .copy_from_slice(&[grey(8), grey(9), grey(9), grey(9)]);
                 distances[CENTER + 180] = 0;
@@ -522,7 +532,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 cmd.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 9);
                 cmd.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 8, 2, &back, 64);
             }
-            if (backlit && opening) || road {
+            if (backlit && opening) || (road && sky) {
                 // Repeat the doorway and open road with partial indoor history.
                 // SAFETY: the extra float4 is in the upload allocation above.
                 change(&pass.cells, uav, dest);
@@ -601,7 +611,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             };
             let data =
                 std::slice::from_raw_parts(mapped.cast::<u32>().add(FULL), end - FULL).to_vec();
-            let mixed = if filtered.is_some() && ((backlit && opening) || road) {
+            let mixed = if filtered.is_some() && ((backlit && opening) || (road && sky)) {
                 std::slice::from_raw_parts(mapped.cast::<u32>().add(TRANSITION), FULL + STRIP)
                     .to_vec()
             } else {
@@ -613,6 +623,33 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
         let (diffuse, rest) = result.split_at(FULL);
         let (miss, rest) = rest.split_at(HALF);
         let (screen, cleaned) = rest.split_at(HALF);
+        // The canopy uses a different depth field and luminance distribution.
+        // Check the surface pass separately from the indoor fog calibration.
+        if road && !sky {
+            assert!(filtered.is_some(), "missing covered road surface");
+            let p = &cleaned[CENTER..];
+            eprintln!("middle={:x}, hot={:x}", p[160] & 2047, p[187] & 2047);
+            eprintln!(
+                "covered road red bits={:x}, {:x}, {:x}",
+                p[182] & 2047, p[78] & 2047, p[5] & 2047
+            );
+            assert_eq!(p[180], grey(8), "dark sky changed under cover");
+            assert_eq!(p[181], grey(9), "distant surface changed under cover");
+            assert_eq!(p[182], p[183], "unequal shadow recovery on the road");
+            assert!(p[182] > grey(10) && p[182] < p[78]);
+            assert!(p[78] > grey(11) && p[78] < p[5] && p[5] < p[160]);
+            assert!(p[160] < grey(13), "excessive lift on the road");
+            assert!((p[187] & 2047) < 19 << 6, "hot foreground unchanged");
+            assert!((p[187] & 2047) > 16 << 6, "warm subject crushed");
+            assert_eq!(p[79], 0, "black level changed");
+            assert_eq!(cleaned[DISPLAY], grey(18), "a near white glyph was erased");
+            assert_eq!(cleaned[DISPLAY + 1], grey(10), "the display lost dark contrast");
+            for x in 0..48 {
+                let expected = if x % 2 == 0 { p[5] } else { p[160] };
+                assert_eq!(cleaned[GRAIN + x], expected);
+            }
+            continue;
+        }
         if filtered.is_some() {
             let (cleaned, rgba) = cleaned.split_at(FULL);
             let (rgba, air) = rgba.split_at(FP16_WORDS);
@@ -672,7 +709,13 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                     289 if sky => 0x4800,
                     289 | 290 => {
                         let v = pixel[0] & 0xffff;
-                        assert!((0x3c00..0x4000).contains(&v));
+                        // FP16 white at 8 and 32. The 64x8 fixture has
+                        // median 0.125 and no broad backlight. Its shoulder
+                        // starts at 4x the median and spans another 3x.
+                        let over = if i == 289 { 8.0_f32 } else { 32.0 } - 0.5;
+                        let limit = 0.5 + over * 0.375 / (0.375 + over);
+                        let expected = 0x3800 + ((limit - 0.5) * 2048.0).round() as u32;
+                        assert!(v.abs_diff(expected) <= 1, "white {i}: {v:#x} vs {expected:#x}");
                         if i == 290 {
                             assert!(v > rgba[289 * 2] & 0xffff);
                         }

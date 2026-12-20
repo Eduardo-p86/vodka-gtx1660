@@ -368,6 +368,9 @@ struct Change {
     /// allocation can retain one outstanding unit until publication.
     open: u32,
     issued: bool,
+    /// At least one storage request failed, as distinct from a short
+    /// but successful upload or a failed device allocation.
+    read_failed: bool,
     /// The new levels' pieces detiled from its buffers, (level, slice).
     done: BTreeSet<(u32, u32)>,
     /// The name of its texture, if the handle's content has one.
@@ -746,6 +749,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         hosted,
         open: 0,
         issued: false,
+        read_failed: false,
         done: BTreeSet::new(),
         name,
         found,
@@ -1311,6 +1315,8 @@ pub fn landed(into: Destination, ok: bool) {
             let new = read_levels(r, c, &shape, b.offset, b.memory.len);
             return Some((b, Work::Change { id, shape, hosted, new, cpu, image, origin }));
         }
+        // Never inspect pooled destination bytes after a failed decode.
+        r.changes[pos].read_failed |= b.failed;
         // (Nothing to detile: the change goes on without it.)
         r.changes[pos].open -= 1;
         pending = advance_ready(&mut m.store, handle, r);
@@ -1971,6 +1977,42 @@ fn advance_with(
     assert!(advance_until(store, handle, r, show, false).is_none());
 }
 
+static CACHED_FALLBACKS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn cached_fallbacks() -> u64 {
+    CACHED_FALLBACKS.load(Relaxed)
+}
+
+// A failed initial read has no complete predecessor to keep. Another
+// handle may have finished the same texture while I/O was in flight.
+// Only Store::enter publications are whole. Keep the actual base in
+// shown, leaving the requested target unchanged for later recovery.
+fn cached_after_failure(store: &mut Store, key: &[u32; 14], texinfo: usize, c: &mut Change) {
+    let (Some(name), Some(shape)) = (c.name, c.shape.as_ref()) else { return };
+    let layout = shape.layout();
+    if layout.desc.dimension != larp_formats::texture::Dimension::Tex2d
+        || missing_pieces(shape, c.new, &c.done) == 0
+    {
+        return;
+    }
+    for first in c.first..layout.desc.mips {
+        let candidate = Name { first, ..name };
+        if !store.by_name.get(&candidate).is_some_and(|s| s.key == *key) {
+            continue;
+        }
+        let Some(shape) = crate::texevents::handle_shape(key, first) else { continue };
+        let Some((hosted, hashes)) = store.find(candidate, key, texinfo) else { continue };
+        c.name = Some(candidate);
+        c.first = first;
+        c.shape = Some(shape);
+        c.hosted = Some(hosted);
+        c.found_hashes = hashes;
+        c.found = true;
+        CACHED_FALLBACKS.fetch_add(1, Relaxed);
+        break;
+    }
+}
+
 fn advance_until(
     store: &mut Store,
     handle: u64,
@@ -1980,6 +2022,9 @@ fn advance_until(
 ) -> Option<Allocation> {
     while let Some(c) = r.changes.front_mut().filter(|c| c.issued && c.open == 0) {
         let drop_only = c.new.0 == c.new.1;
+        if c.read_failed && !drop_only && !c.found && !r.shown_whole && !r.range.cpu_read {
+            cached_after_failure(store, &r.key, r.range.texinfo, c);
+        }
         if !c.found {
             let shown = r.shown.as_ref().map(|(base, ..)| *base);
             // A failed growth can leave the actual source coarser than the

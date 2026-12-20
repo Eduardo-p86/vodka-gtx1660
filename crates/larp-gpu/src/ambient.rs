@@ -849,8 +849,9 @@ void air2_4(uint3 at : SV_DispatchThreadID) {
 
 /// Bytes of the cells' buffer (mean + positions + depth summary + enclosure state) and of the points'.
 const CELLS: u64 = 32 * 18;
-// The last two float4s hold current HDR statistics, one per queue.
-const CELL_BYTES: u64 = (3 * CELLS + 4) * 16;
+// Two HDR meter records per queue. Keep the camera and shadow data
+// disjoint across the graphics and compute queues.
+const CELL_BYTES: u64 = (3 * CELLS + 6) * 16;
 const POINT_BYTES: u64 = 160 * 90 * 48;
 /// Each dispatch gets a table of three slots. The pre-upscale pass needs
 /// colour, depth and output. The earlier passes use only the first two.

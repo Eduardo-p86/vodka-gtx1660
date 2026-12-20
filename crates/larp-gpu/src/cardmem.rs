@@ -429,10 +429,11 @@ pub(crate) fn pressure_tick(frame: u64) {
     // of 120 lines per session, no file or extra device queries by default.
     if frame % 300 == 60 && frame < 36_000 {
         let (partial, repaired) = crate::mips::partial_publications();
+        let fallback = crate::mips::cached_fallbacks();
         let base = texture_drop();
         let drop_for = |band| base.max(adaptive_drop(level, band));
         crate::ambient::note_pass(format_args!(
-            "Textures frame={frame} pressure={level} requested_drop_nmf={}/{}/{} pool_mib={}/{} card_over={card_over} refused_total={refused_total} partial_shows={partial} repaired_shows={repaired}",
+            "Textures frame={frame} pressure={level} requested_drop_nmf={}/{}/{} pool_mib={}/{} card_over={card_over} refused_total={refused_total} partial_shows={partial} repaired_shows={repaired} cached_fallbacks={fallback}",
             drop_for(3), drop_for(2), drop_for(0), used >> 20, budget >> 20,
         ));
     }

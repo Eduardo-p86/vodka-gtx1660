@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.8.4] - 2026-12-20
+
+- Detect high-contrast shade without a visible horizon, limit close foreground highlights and reduce the upper range of backlit windows in the existing HDR pass.
+- On a failed 2D texture read with no complete predecessor, reuse a matching whole texture from the store when available. Keep errors intact and count successful cache matches in the optional lighting log.
+
 ## [0.7.0-gtx1660.5-native.8.3] - 2026-12-20
 
 - Retain indirect light under strong outdoor occlusion. Use the existing HDR meter to recover shaded foreground detail in high-contrast daylight and reduce indoor highlight suppression over open horizons.

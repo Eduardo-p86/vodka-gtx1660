@@ -90,6 +90,7 @@ fn fresh(r: &mut Record, new: (u32, u32)) -> Arc<Hosted> {
         done: (first..new.1).map(|level| (level, 0)).collect(),
         name: Some(Name { first, ..BASE }),
         found: false,
+        read_failed: false,
         found_hashes: None,
         hashes: Hashes::new(),
     });
@@ -628,6 +629,97 @@ fn failed_same_base_replacement_and_growth_preserve_the_complete_texture() {
     assert!(Arc::ptr_eq(&store.by_name[&name].hosted, &recovered));
     let_go(&mut store, &r);
     assert!(store.by_name.is_empty());
+}
+
+#[test]
+fn failed_read_uses_only_the_same_complete_cached_texture() {
+    for mode in ["match", "different index", "different description", "cpu", "no error"] {
+        let mut store = Store::default();
+        let mut r = texture_2d();
+        let mut key = r.key;
+        let mut name = BASE;
+        if mode == "different index" {
+            name.index += 1;
+        }
+        if mode == "different description" {
+            key[4] *= 2;
+        }
+        r.range.cpu_read = mode == "cpu";
+        let cached = Hosted::for_mip_test();
+        assert!(store.enter(name, key, &cached, None));
+        fresh(&mut r, (0, 7));
+        let change = &mut r.changes[0];
+        change.done.clear();
+        change.read_failed = mode != "no error";
+        advance_with(&mut store, 99, &mut r, |_, _, first, _, shown, ops| {
+            assert_eq!(mode, "match");
+            assert_eq!(first, BASE.first);
+            assert!(ops.is_empty() && Arc::ptr_eq(&shown, &cached));
+        });
+        assert_eq!(r.shown_whole, mode == "match");
+        assert_eq!(r.target, 0);
+        assert_eq!(store.by_name[&name].users, if mode == "match" { 2 } else { 1 });
+        let_go(&mut store, &r);
+        assert_eq!(store.by_name[&name].users, 1);
+        store.release(name, &cached);
+    }
+}
+
+#[test]
+#[ignore = "run alone on a D3D12 hardware adapter with no concurrent mip operations"]
+fn hardware_failed_initial_read_reuses_a_complete_cached_mip_chain() {
+    crate::host::offline_host().expect("D3D12 adapter");
+    let make = |first| {
+        let mut r = texture_2d();
+        let size = r.range.size;
+        let end = levels_of(&r);
+        let handle = with_mips(|m| {
+            open_change(&mut m.store, &mut r, first, (first, end));
+            insert(m, r)
+        });
+        let address = read_into(handle, 0, size);
+        assert!(!address.is_null());
+        let hold = destination(address as usize, size as usize);
+        // SAFETY: the reservation is ours until the storage completion below.
+        unsafe { address.write_bytes(0x58, size as usize) };
+        issued(handle);
+        (handle, hold)
+    };
+    let (source, good) = make(BASE.first);
+    landed(good, true);
+    assert!(!reads_pending(source));
+    let texture = with_mips(|m| mip_record(m, source).unwrap().shown.as_ref().unwrap().2.clone());
+    let _ = take();
+    let before = cached_fallbacks();
+    let (new, bad) = make(1);
+    landed(bad, false);
+    assert!(!reads_pending(new));
+    assert_eq!(cached_fallbacks(), before + 1);
+    with_mips(|m| {
+        let r = mip_record(m, new).unwrap();
+        assert_eq!(r.shown_name, Some(BASE));
+        assert!(r.shown_whole && Arc::ptr_eq(&r.shown.as_ref().unwrap().2, &texture));
+    });
+    assert!(matches!(take().as_slice(), [Op::Shows { hosted, .. }] if Arc::ptr_eq(hosted, &texture)));
+    // A later valid full read can replace the fallback with fine detail.
+    set_levels(new, 0);
+    let size = with_mips(|m| mip_record(m, new).unwrap().range.size);
+    let address = read_into(new, 0, size);
+    assert!(!address.is_null());
+    let hold = destination(address as usize, size as usize);
+    // SAFETY: this test owns the new reservation.
+    unsafe { address.write_bytes(0x62, size as usize) };
+    issued(new);
+    landed(hold, true);
+    assert!(!reads_pending(new));
+    with_mips(|m| {
+        let r = mip_record(m, new).unwrap();
+        assert_eq!(r.shown.as_ref().unwrap().0, 0);
+        assert!(r.shown_whole);
+    });
+    release(new);
+    release(source);
+    let _ = take();
 }
 
 #[test]
