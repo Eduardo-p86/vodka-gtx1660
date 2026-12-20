@@ -2,7 +2,7 @@
 .SYNOPSIS
 Packages the portable VODKA GTX 1660 Windows x64 release ZIP and SHA256SUMS.txt.
 .PARAMETER Version
-Release version string used in the ZIP filename (default 0.7.0-r5-native.8).
+Release version string used in the ZIP filename (default 0.7.0-r5-native.8.1).
 .PARAMETER ExpectedBuildId
 Expected VODKA-BUILD-ID string compiled into target\release\vodka.exe.
 .EXAMPLE
@@ -10,7 +10,7 @@ Expected VODKA-BUILD-ID string compiled into target\release\vodka.exe.
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.7.0-r5-native.8',
+    [string]$Version = '0.7.0-r5-native.8.1',
     [string]$ExpectedBuildId = 'v0.7.0-gtx1660.5-native.8-portable'
 )
 
@@ -37,6 +37,15 @@ if (-not (Test-Path -LiteralPath $t10Out -PathType Container)) {
 }
 if (-not (Test-Path -LiteralPath $odFile -PathType Leaf)) {
     throw "Missing Blackwell sidecar shader at '$odFile'."
+}
+
+# The 8.1 hotfix keeps the Test 8 executable. Its build ID alone cannot detect a stale shader.
+$primaryGather = '3592426e3e9142d8.compute.dxil'
+$expectedGather = Join-Path $repo "shaders\tier10\$primaryGather"
+$builtGather = Join-Path $t10Out $primaryGather
+if ((Get-FileHash -LiteralPath $builtGather -Algorithm SHA256).Hash -ne
+    (Get-FileHash -LiteralPath $expectedGather -Algorithm SHA256).Hash) {
+    throw "The Tier 1.0 Primary Gather shader is stale. Refresh target\shader-replace and package again."
 }
 
 $retiredRs = Get-Content -Raw -LiteralPath (Join-Path $repo 'crates\larp-gpu\src\retired_shaders.rs')

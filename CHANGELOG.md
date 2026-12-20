@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.8.1] - 2026-12-20
+
+- Restore the neutral Tier 1.0 Primary Gather shader from Test 7 without changing the Test 8 executable or enabling the CPU scene grid. Credit to [KevinVenancio, AURA #55](https://github.com/nogueiraaaabb/aura/pull/55).
+- Set global illumination to medium and Ray Reconstruction to off in the optional GTX preset. Existing profiles are preserved.
+- Check split dispatch coverage and reject packaging the previous shader by mistake.
+
 ## [0.7.0-gtx1660.5-native.8] - 2026-12-19
 
 - Restore Test 6 lighting and both Tier 1.0 shaders after Test 7 reports of slow frames and outdoor darkening.

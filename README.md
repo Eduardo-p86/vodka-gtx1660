@@ -23,6 +23,24 @@ $game = (Read-Host 'Game folder / Pasta do jogo').Trim('"')
 
 **PT-BR** Cada execução cria uma pasta em `%LOCALAPPDATA%\VODKA\logs` com as saídas, o código de saída e a localização dos registros de falha. Procure o erro antes da primeira mensagem `BacktraceBreakpad`. Remova caminhos pessoais, identificadores e URLs de envio dos trechos que compartilhar. Não publique arquivos de despejo de memória.
 
+## Native Test 8.1 — Indoor lighting / Iluminação interna
+
+### English
+
+This test targets white speckles around windows, doors and bedding on GTX cards without inline ray queries. It restores the neutral Primary Gather shader adapted from [KevinVenancio's AURA #55](https://github.com/nogueiraaaabb/aura/pull/55). Empty probes now clear stale depth and mark the surface as missing. Test 8 texture recovery stays in place. The CPU scene grid and extra sunlight calculations from Test 7 stay disabled.
+
+**Updating from Test 8** — Install the complete ZIP, including `shader-replace`. The executable still reports `native.8-portable`. Keep your existing profile. To match the new preset, select **F10 → Untested → Global illumination quality → medium** and turn **Ray Reconstruction** off. Medium can increase GPU load. The preset keeps XeSS Quality and XeSS frame generation at 2×.
+
+**Validation** — The GTX 1660 passed a synthetic Direct3D 12 test of the packed records, depth borders and adjacent probes. The visual result and frame rate still need an in-game comparison.
+
+### Português do Brasil
+
+Esta versão de teste trata os pontos brancos na cama e nas bordas de portas e janelas em placas GTX sem consultas de raios em linha. O shader Primary Gather, adaptado da [correção de KevinVenancio no AURA #55](https://github.com/nogueiraaaabb/aura/pull/55), limpa a profundidade antiga e marca as amostras sem superfície válida. A recuperação de texturas da versão 8 continua ativa. A grade de cena na CPU e os cálculos extras de luz solar da versão 7 continuam desativados.
+
+**Para atualizar da versão 8**, instale o ZIP completo com a pasta `shader-replace`. O executável continua identificado como `native.8-portable`. Preserve seu perfil. Para aplicar o novo ajuste, selecione **F10 → Untested → Global illumination quality → medium** e desligue **Ray Reconstruction**. O nível Médio pode aumentar o uso da GPU. O perfil mantém XeSS Qualidade e geração de quadros XeSS em 2×.
+
+**Validação** — A GTX 1660 passou no teste simulado do Direct3D 12 com os dados de superfície, as bordas de profundidade e as amostras vizinhas. Ainda falta conferir a imagem e medir o FPS no jogo.
+
 ## Native Test 8 — Texture recovery / Recuperação de texturas
 
 ### English
@@ -181,10 +199,10 @@ Key modifications in this repository:
 
 **Testing alongside R5** — Extract the test ZIP into its own folder. Keep your current installation and settings for comparison.
 
-1. Download **`vodka-gtx1660-v0.7.0-r5-native.8-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8).
+1. Download **`vodka-gtx1660-v0.7.0-r5-native.8.1-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.1).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.8-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.8.1-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -192,7 +210,7 @@ Key modifications in this repository:
    ```powershell
    .\scripts\get-runtimes.ps1 -Components D3D12,FSR,XeSS,SDL3
    ```
-5. For a new profile, the optional `settings-gtx1660.ini` preset uses XeSS Quality and FSR frame generation at 2×, with several effects set to low. To use it, copy it as `settings.ini` inside your VODKA title folder (e.g., `%APPDATA%\app.skuza.vodka\data\7952987A\settings.ini`). Keep your existing file when upgrading to preserve your graphics settings.
+5. For a new profile, the optional `settings-gtx1660.ini` preset uses XeSS Quality and XeSS frame generation at 2×, with several effects set to low. To use it, copy it as `settings.ini` inside your VODKA title folder (e.g., `%APPDATA%\app.skuza.vodka\data\7952987A\settings.ini`). Keep your existing file when upgrading to preserve your graphics settings.
 6. Launch the game using the included GTX 1660 script:
    ```powershell
    .\launch-gtx1660.ps1 -GameDir "D:\Path\To\Your\Game"
@@ -217,13 +235,13 @@ A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (i
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.8-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.8.1-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.1).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
    .\scripts\get-runtimes.ps1 -Components D3D12,FSR,XeSS,SDL3
    ```
-4. Para um perfil novo, o arquivo opcional `settings-gtx1660.ini` usa XeSS Quality, geração de quadros FSR em 2× e vários efeitos em qualidade baixa. Para usá-lo, copie o arquivo como `settings.ini` na pasta do jogo dentro de `data` (por exemplo, `%APPDATA%\app.skuza.vodka\data\7952987A\settings.ini`). Se estiver atualizando, mantenha o arquivo atual para preservar suas configurações.
+4. Para um perfil novo, o arquivo opcional `settings-gtx1660.ini` usa XeSS Qualidade, geração de quadros XeSS em 2× e vários efeitos em qualidade baixa. Para usá-lo, copie o arquivo como `settings.ini` na pasta do jogo dentro de `data` (por exemplo, `%APPDATA%\app.skuza.vodka\data\7952987A\settings.ini`). Se estiver atualizando, mantenha o arquivo atual para preservar suas configurações.
 5. Execute o script otimizado para GTX 1660 (6 GB / DXR Tier 1.0):
    ```powershell
    .\launch-gtx1660.ps1 -GameDir "C:\Caminho\Para\O\Jogo"
