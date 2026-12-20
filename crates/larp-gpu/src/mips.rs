@@ -847,6 +847,8 @@ fn level_delta(r: &Record, first: u32) -> (u32, u32) {
     (first, before.max(first))
 }
 
+// A matching base mip can still hide a missing mip or array slice on the
+// first upload. Repair it using bytes already present (VODKA #4020).
 // A failed growth leaves target ahead of the actual source for retained
 // copies. Only a complete, unshifted 2D read can supply extra levels here.
 // A queued predecessor can still fail while we detile. Keep the normal
@@ -856,12 +858,22 @@ fn read_levels(r: &Record, c: &Change, shape: &Shape, offset: u64, len: usize) -
     if offset == 0 && len as u64 >= layout.size && r.range.kind == Kind::InPlace
         && !r.range.shifted && !c.found && c.new.0 < c.new.1 && c.new.1 < layout.desc.mips
         && layout.desc.dimension == larp_formats::texture::Dimension::Tex2d
-        && (r.shown.as_ref().is_none_or(|(base, ..)| *base > c.new.1)
+        && (!r.shown_whole
+            || r.shown.as_ref().is_none_or(|(base, ..)| *base > c.new.1)
             || r.changes.front().is_some_and(|front| front.id != c.id))
     {
         return (c.first, layout.desc.mips);
     }
     c.new
+}
+
+// Cumulative publication events, not a count of resident textures. Count
+// only the exceptional paths, without scanning handles or logging from I/O.
+static PARTIAL_SHOWS: AtomicU64 = AtomicU64::new(0);
+static REPAIRED_SHOWS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn partial_publications() -> (u64, u64) {
+    (PARTIAL_SHOWS.load(Relaxed), REPAIRED_SHOWS.load(Relaxed))
 }
 
 fn record_pieces(c: &mut Change, new: (u32, u32), slices: u32, pieces: Vec<(u32, u32)>) {
@@ -2131,6 +2143,11 @@ fn complete(
         ops.push(Op::Copy { from: old.clone(), into: hosted.clone(), subresources });
     }
     show(handle, r, c.first, shape.clone(), hosted.clone(), ops);
+    if !whole {
+        PARTIAL_SHOWS.fetch_add(1, Relaxed);
+    } else if !r.shown_whole && r.shown.is_some() {
+        REPAIRED_SHOWS.fetch_add(1, Relaxed);
+    }
     let hashes = kept_check().then(|| Arc::new(hashes));
     let indexed = match c.name {
         Some(name) if whole => store.enter(name, r.key, &hosted, hashes.clone()).then_some(name),

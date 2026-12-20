@@ -203,6 +203,51 @@ fn successful_or_pending_source_keeps_the_normal_growth_range() {
 }
 
 #[test]
+fn incomplete_source_at_expected_base_gets_rebuilt_on_a_full_read() {
+    for mut r in [texture_2d(), texture_array()] {
+        let mut store = Store::default();
+        let end = levels_of(&r);
+        fresh(&mut r, (BASE.first, end));
+        let slices = r.changes[0].shape.as_ref().unwrap().layout().slices;
+        // A base and the correct mip count do not guarantee complete contents.
+        if slices == 1 {
+            assert!(r.changes[0].done.remove(&(end - 2, 0)));
+        }
+        advance_with(&mut store, HANDLE, &mut r, |_, _, _, _, _, _| {});
+        assert_eq!(r.shown.as_ref().unwrap().0, BASE.first);
+        assert!(!r.shown_whole && store.by_name.is_empty());
+
+        let delta = level_delta(&r, 1);
+        assert_eq!(delta, (1, BASE.first));
+        let next = fresh(&mut r, delta);
+        let shape = r.changes[0].shape.clone().unwrap();
+        let bytes = shape.layout().size as usize;
+        assert_eq!(read_levels(&r, &r.changes[0], &shape, 0, bytes - 1), delta);
+        assert_eq!(read_levels(&r, &r.changes[0], &shape, 1, bytes), delta);
+        r.range.shifted = true;
+        assert_eq!(read_levels(&r, &r.changes[0], &shape, 0, bytes), delta);
+        r.range.shifted = false;
+        let range = read_levels(&r, &r.changes[0], &shape, 0, bytes);
+        assert_eq!(range, (1, end));
+        let mut parts: Vec<_> = (1..end).flat_map(|m| (0..slices).map(move |s| (m, s))).collect();
+        let last = parts.pop().unwrap();
+        let c = &mut r.changes[0];
+        c.done.clear();
+        record_pieces(c, range, slices, parts);
+        assert_eq!(c.new, delta, "cannot discard the source before the last slice lands");
+        record_pieces(c, range, slices, vec![last]);
+        assert_eq!(c.new, range);
+        advance_with(&mut store, HANDLE, &mut r, |_, _, first, _, hosted, ops| {
+            assert_eq!(first, 1);
+            assert!(ops.is_empty(), "copied from an incomplete source");
+            assert!(Arc::ptr_eq(&hosted, &next));
+        });
+        assert!(r.shown_whole && Arc::ptr_eq(&r.shown.as_ref().unwrap().2, &next));
+        assert!(store.by_name.contains_key(&Name { first: 1, ..BASE }));
+    }
+}
+
+#[test]
 fn full_read_can_bridge_a_failed_growth_only_after_every_piece_lands() {
     let mut store = Store::default();
     let mut r = texture_2d();
@@ -347,6 +392,54 @@ fn texture_array() -> Record {
     assert_eq!(shape.layout().slices, 2);
     r.range.size = shape.layout().size;
     r
+}
+
+#[test]
+#[ignore = "run alone on a D3D12 hardware adapter with no concurrent mip operations"]
+fn hardware_incomplete_initial_array_is_rebuilt_without_copying_the_partial_source() {
+    crate::host::offline_host().expect("D3D12 adapter");
+    let mut r = texture_array();
+    let size = r.range.size;
+    let end = levels_of(&r);
+    let handle = with_mips(|m| {
+        open_change(&mut m.store, &mut r, BASE.first, (BASE.first, end));
+        insert(m, r)
+    });
+    let read = |len| {
+        let ptr = read_into(handle, 0, len);
+        assert!(!ptr.is_null());
+        let hold = destination(ptr as usize, len as usize);
+        // SAFETY: the test owns this reservation until landed below.
+        unsafe { ptr.write_bytes(0x47, len as usize) };
+        issued(handle);
+        landed(hold, true);
+        assert!(!reads_pending(handle));
+    };
+    let before = partial_publications();
+    read(size / 2);
+    let old = with_mips(|m| {
+        let r = mip_record(m, handle).unwrap();
+        assert!(!r.shown_whole && r.shown_name.is_none());
+        assert_eq!(r.shown.as_ref().unwrap().0, BASE.first);
+        r.shown.as_ref().unwrap().2.clone()
+    });
+    assert!(matches!(take().last(), Some(Op::Shows { hosted, .. }) if Arc::ptr_eq(hosted, &old)));
+    assert_eq!(partial_publications(), (before.0 + 1, before.1));
+    set_levels(handle, 1);
+    read(size);
+    let new = with_mips(|m| {
+        let r = mip_record(m, handle).unwrap();
+        assert!(r.shown_whole && r.shown_name == Some(Name { first: 1, ..BASE }));
+        let (base, _, texture) = r.shown.as_ref().unwrap();
+        assert_eq!(*base, 1);
+        assert!(texture.made().is_some());
+        texture.clone()
+    });
+    let ops = take();
+    assert!(!ops.iter().any(|op| matches!(op, Op::Copy { .. })));
+    assert!(matches!(ops.last(), Some(Op::Shows { hosted, .. }) if Arc::ptr_eq(hosted, &new)));
+    assert_eq!(partial_publications(), (before.0 + 1, before.1 + 1));
+    release(handle);
 }
 
 #[test]

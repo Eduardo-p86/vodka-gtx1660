@@ -23,6 +23,24 @@ $game = (Read-Host 'Game folder / Pasta do jogo').Trim('"')
 
 **PT-BR** Cada execução cria uma pasta em `%LOCALAPPDATA%\VODKA\logs` com as saídas, o código de saída e a localização dos registros de falha. Procure o erro antes da primeira mensagem `BacktraceBreakpad`. Remova caminhos pessoais, identificadores e URLs de envio dos trechos que compartilhar. Não publique arquivos de despejo de memória.
 
+## Native Test 8.2 — Texture streaming / Carregamento de texturas
+
+### English
+
+This test targets road surfaces and other streamed textures that stay blurry after a partial upload. The loader now rebuilds missing detail levels and array slices from a complete 2D read, even when the old texture starts at the expected level. It reuses the bytes already read. Credit to [Htaie and the VODKA contributors, #4020](https://github.com/skuza-oss/vodka/pull/4020).
+
+**Updating from 8.1** — Extract the complete ZIP into a separate folder. Keep your saves and profile. To match the new preset, use `texture_detail = full` and `max_tex_upgrades_per_frame = 5` in your active settings file. The old preset allowed two upgrades per frame. Full detail can increase memory usage. The adaptive limits, 8.1 lighting shader, XeSS Quality and XeSS 2× frame generation remain in place.
+
+**Testing** — Start with the normal launcher. If a road stays flat when standing still, compare the same spot with `-DirectLists` added to the PowerShell command. This experimental option can reduce FPS. See [VODKA #2004](https://github.com/skuza-oss/vodka/issues/2004). With `-LightingLog`, the local log includes periodic texture pressure, requested detail reductions and cumulative partial upload and recovery counts. These counts cannot identify a specific road.
+
+### Português do Brasil
+
+Esta versão de teste trata texturas que continuam borradas depois de um carregamento parcial. Quando recebe uma leitura 2D completa, o VODKA recupera os níveis de detalhe e as camadas que faltavam, mesmo se a textura anterior começar no nível esperado. Ele reutiliza os dados já lidos. Créditos a [Htaie e aos colaboradores do VODKA, #4020](https://github.com/skuza-oss/vodka/pull/4020).
+
+**Para atualizar da versão 8.1**, extraia o ZIP completo em uma pasta separada. Preserve os saves e o perfil. Para usar o novo ajuste, defina `texture_detail = full` e `max_tex_upgrades_per_frame = 5` no arquivo de configurações ativo. O perfil anterior permitia duas atualizações por quadro. Texturas completas podem consumir mais memória. Os limites adaptativos, o shader de iluminação da 8.1, o XeSS Qualidade e a geração XeSS 2× continuam ativos.
+
+**Teste primeiro pelo iniciador normal.** Se a rua continuar lisa mesmo com o personagem parado, compare a mesma cena acrescentando `-DirectLists` ao comando do PowerShell. Essa opção experimental pode reduzir o FPS. Veja o [relato no VODKA #2004](https://github.com/skuza-oss/vodka/issues/2004). Com `-LightingLog`, o registro local mostra a pressão de memória, as reduções de detalhe solicitadas e os totais de carregamentos parciais e recuperações. Esses totais não identificam uma rua específica.
+
 ## Native Test 8.1 — Indoor lighting / Iluminação interna
 
 ### English
@@ -199,10 +217,10 @@ Key modifications in this repository:
 
 **Testing alongside R5** — Extract the test ZIP into its own folder. Keep your current installation and settings for comparison.
 
-1. Download **`vodka-gtx1660-v0.7.0-r5-native.8.1-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.1).
+1. Download **`vodka-gtx1660-v0.7.0-r5-native.8.2-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.2).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.8.1-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.8.2-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -235,7 +253,7 @@ A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (i
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.8.1-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.1).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.8.2-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.2).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -287,7 +305,7 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.8-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.8.2-portable
 cargo build --locked --release -p larp
 ```
 

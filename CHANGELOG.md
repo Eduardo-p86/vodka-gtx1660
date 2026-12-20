@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.8.2] - 2026-12-20
+
+- Recover incomplete 2D textures and array slices from full reads even at a matching base mip. See [VODKA #4020](https://github.com/skuza-oss/vodka/pull/4020). Preserve short-read, shifted-layout and complete-source behavior.
+- Resolve the current checkout when staging the shaders, including when Cargo reuses the build script from a second workspace.
+- Request full detail and allow five texture upgrades per frame in the GTX preset. Keep adaptive VRAM limits and the 8.1 lighting shader.
+- Add bounded texture samples to the optional lighting log. Support a single comparison run with direct command list translation via -DirectLists.
+
 ## [0.7.0-gtx1660.5-native.8.1] - 2026-12-20
 
 - Restore the neutral Tier 1.0 Primary Gather shader from Test 7 without changing the Test 8 executable or enabling the CPU scene grid. Credit to [KevinVenancio, AURA #55](https://github.com/nogueiraaaabb/aura/pull/55).

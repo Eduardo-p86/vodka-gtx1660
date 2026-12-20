@@ -9,21 +9,23 @@ Path to the directory containing game_scarlett_master.exe. Falls back to $env:LA
 .PARAMETER Console
 Target console profile: series-s (default) or series-x.
 .PARAMETER CardBudget
-GPU card memory budget in MiB (default: 4300).
+GPU card memory budget in MiB (default: 4200).
 .PARAMETER StreamBudget
-Texture/resource streaming budget in MiB (default: 1600).
+Texture/resource streaming budget in MiB (default: 1400).
 .PARAMETER Workers
 Number of subrender pipeline workers (default: 6).
 .PARAMETER SkipToIIS
 Pass -skipToIIS to the title executable to skip directly to the Initial Interactive Screen.
 .PARAMETER FullTextures
 Request full streamed textures for this run. VRAM pressure can still reduce distant detail.
+.PARAMETER DirectLists
+Disable deferred command list translation for one comparison run. This may lower frame rates.
 .PARAMETER NoXeSSFG
 Disable XeSS frame generation for this run when frame_generator is xess. Keeps upscaling and settings.ini unchanged.
 .PARAMETER Diagnostics
 Capture stdout, stderr and the exit code in a new run folder under LOCALAPPDATA. No uploads.
 .PARAMETER LightingLog
-Record the first use of each lighting pass in a new local file next to vodka.exe.
+Record lighting passes and periodic texture pressure and repair statistics in a new local file next to vodka.exe.
 .EXAMPLE
 .\launch-gtx1660.ps1 -GameDir "D:\Games\XboxSeriesTitle" -SkipToIIS
 #>
@@ -37,6 +39,7 @@ param(
     [int]$Workers = 6,
     [switch]$SkipToIIS,
     [switch]$FullTextures,
+    [switch]$DirectLists,
     [switch]$NoXeSSFG,
     [switch]$Diagnostics,
     [switch]$LightingLog
@@ -75,11 +78,12 @@ if (Get-Process -Name 'vodka' -ErrorAction SilentlyContinue) {
 }
 
 $priorTextureDetail = $env:LARP_TEXTURE_DETAIL
+$priorDeferLists = $env:LARP_DEFER_LISTS
 $priorXeSSFG = $env:LARP_XESS_FG
 $priorLightingLog = $env:LARP_LOG_LIGHTING
 $saved = @{}
 foreach ($key in @(
-    'LARP_CACHE_DIR', 'LARP_DATA_DIR', 'LARP_XESS_FG', 'LARP_AMBIENT', 'LARP_AMBIENT_SHADE',
+    'LARP_CACHE_DIR', 'LARP_DATA_DIR', 'LARP_DEFER_LISTS', 'LARP_XESS_FG', 'LARP_AMBIENT', 'LARP_AMBIENT_SHADE',
     'LARP_AMBIENT_AIR', 'LARP_AMBIENT_SPECULAR', 'LARP_MIP_BIAS', 'LARP_PHONE_GLOW',
     'LARP_CARD_COPIES_MB', 'LARP_MAPPED_WINDOWS_MB', 'LARP_TEX_BLOCK_MB'
 )) {
@@ -158,6 +162,10 @@ Write-Host ''
 
 Push-Location $root
 try {
+    if ($DirectLists) {
+        $env:LARP_DEFER_LISTS = '0'
+        Write-Host 'Direct list translation enabled for this comparison run.'
+    }
     if ($LightingLog) {
         $env:LARP_LOG_LIGHTING = Join-Path $root ('lighting-{0}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
         Write-Host "Lighting pass log  $env:LARP_LOG_LIGHTING"
@@ -209,6 +217,7 @@ try {
         & $exe @runArgs
     }
 } finally {
+    if ($DirectLists) { $env:LARP_DEFER_LISTS = $priorDeferLists }
     if ($FullTextures) { $env:LARP_TEXTURE_DETAIL = $priorTextureDetail }
     if ($NoXeSSFG) { $env:LARP_XESS_FG = $priorXeSSFG }
     if ($LightingLog) { $env:LARP_LOG_LIGHTING = $priorLightingLog }

@@ -423,7 +423,19 @@ pub(crate) fn pressure_tick(frame: u64) {
              chooses); the nearest keep their detail longest"
         );
     }
+    let level = p.level;
     drop(g);
+    // Sample the existing optional log outside the pressure lock. A maximum
+    // of 120 lines per session, no file or extra device queries by default.
+    if frame % 300 == 60 && frame < 36_000 {
+        let (partial, repaired) = crate::mips::partial_publications();
+        let base = texture_drop();
+        let drop_for = |band| base.max(adaptive_drop(level, band));
+        crate::ambient::note_pass(format_args!(
+            "Textures frame={frame} pressure={level} requested_drop_nmf={}/{}/{} pool_mib={}/{} card_over={card_over} refused_total={refused_total} partial_shows={partial} repaired_shows={repaired}",
+            drop_for(3), drop_for(2), drop_for(0), used >> 20, budget >> 20,
+        ));
+    }
     // The pool's budget follows a new scene's demand while the card has room
     // (`crate::pager` "The elastic budget"), outside the pressure's lock.
     if let Some(f) = figures() {
