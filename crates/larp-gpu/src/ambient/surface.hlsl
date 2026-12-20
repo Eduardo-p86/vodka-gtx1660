@@ -39,6 +39,7 @@ float window_white(float3 rgb) {
 groupshared uint histogram[64];
 groupshared uint openings[64];
 groupshared uint overhead;
+groupshared uint horizon;
 [RootSignature(RS)]
 [numthreads(16, 16, 1)]
 void measure(uint3 tid : SV_GroupThreadID, uint i : SV_GroupIndex) {
@@ -46,7 +47,7 @@ void measure(uint3 tid : SV_GroupThreadID, uint i : SV_GroupIndex) {
         histogram[i] = 0;
         openings[i] = 0;
     }
-    if (i == 0) overhead = 0;
+    if (i == 0) { overhead = 0; horizon = 0; }
     GroupMemoryBarrierWithGroupSync();
     // Four interleaved quadrants give a 32x32 meter without another
     // dispatch. A high window can span just one row of the old grid.
@@ -56,6 +57,9 @@ void measure(uint3 tid : SV_GroupThreadID, uint i : SV_GroupIndex) {
         uint2 p = ((sample_at * 2 + 1) * size) / 64;
         float z = depth.Load(int3(p, 0));
         if (sample_at.y < 4 && z > 0.009) InterlockedAdd(overhead, 1);
+        // Reversed depth. Look for the open horizon over the subject,
+        // independently of the previous frame's indoor probe history.
+        if (sample_at.y < 8 && z >= 0.0 && z < 0.001) InterlockedAdd(horizon, 1);
         float3 rgb = scene.Load(int3(p, 0)).rgb;
         float y = dot(rgb, LUMA);
         if (invalid_color(rgb) || y <= 1e-6) continue;
@@ -69,6 +73,7 @@ void measure(uint3 tid : SV_GroupThreadID, uint i : SV_GroupIndex) {
         [loop] for (uint b = 0; b < 64; ++b) total += histogram[b];
         float base = max(cells[ROOM_INDEX].z, 0.004);
         float backlit = 0.0;
+        float sunlit = 0.0;
         if (total >= 128) {
             uint lo = total * 3u / 8u;
             uint hi = total - lo;
@@ -84,14 +89,23 @@ void measure(uint3 tid : SV_GroupThreadID, uint i : SV_GroupIndex) {
             // A single hot pixel cannot lift the shadows of the whole frame.
             float mid = sum / float(hi - lo) + 40.0;
             float bright = 0.0;
-            [loop] for (uint k = 0; k < 64; ++k)
-                bright += openings[k] * smoothstep(4.0, 8.0, float(k) - mid);
+            float lit = 0.0;
+            [loop] for (uint k = 0; k < 64; ++k) {
+                float high = smoothstep(4.0, 8.0, float(k) - mid);
+                bright += openings[k] * high;
+                lit += histogram[k] * high;
+            }
             backlit = smoothstep(4.0, 12.0, bright);
+            // Require a broad patch of sunlit geometry as well as distant
+            // sky. A sign, a headlight or a bright window alone is insufficient.
+            sunlit = smoothstep(0.035, 0.12, lit / float(total));
         }
         // A roof over a bright horizon can have an outdoor probe history.
         // Require both overhead geometry and a bright opening in this frame.
         float shelter = backlit * smoothstep(0.45, 0.85, float(overhead) / 128.0);
-        cells[ROOM_INDEX + 1 + queue_index] = float4(base, backlit, shelter, 1);
+        float clear_top = 1.0 - smoothstep(0.42, 0.78, float(overhead) / 128.0);
+        float daylight_view = sunlit * clear_top * smoothstep(0.10, 0.36, float(horizon) / 256.0);
+        cells[ROOM_INDEX + 1 + queue_index] = float4(base, backlit, shelter, daylight_view);
     }
 }
 
@@ -192,20 +206,30 @@ float3 nearby(int2 p, float3 rgb, float y, float z, float base, float opening_vi
     return result;
 }
 
-void filter_color(int2 p, inout float3 rgb, float4 room, float3 exposure) {
+void filter_color(int2 p, inout float3 rgb, float4 room, float4 exposure) {
     if (invalid_color(rgb)) { rgb = 0.0; return; }
     // Stop immediately on an outdoor cut even while the probe history settles.
-    float indoor = 1.0 - smoothstep(0.15, 0.90, max(room.x, room.y));
-    if (room.w <= 0.0 || max(indoor, exposure.z) < 0.01) return;
+    // The sky probe can lag a move outside. Cross-check current depth
+    // before removing the indoor shoulder over a visible horizon.
+    float exterior = exposure.w * smoothstep(0.015, 0.085, room.y);
+    float indoor = (1.0 - smoothstep(0.15, 0.90, max(room.x, room.y))) * (1.0 - exterior);
+    if (room.w <= 0.0 || max(exterior, max(indoor, exposure.z)) < 0.01) return;
     float base = exposure.x;
     float y = dot(rgb, LUMA);
-    if (indoor > 0.0 && exposure.y > 0.0 && y > 0.0 && y < base) {
+    if (y > 0.0 && y < base && (exterior > 0.0 || indoor * exposure.y > 0.0)) {
         // Monotone fill, anchored at black and at the room median. Keep
         // distant scenery out of the foreground lift and preserve hue.
         float z = depth.Load(int3(p, 0));
-        float foreground = smoothstep(0.008, 0.028, z) * (1.0 - smoothstep(0.135, 0.20, z));
+        float world = 1.0 - smoothstep(0.135, 0.20, z);
+        float foreground = smoothstep(0.008, 0.028, z);
         float fill = rcp(0.19 + 0.81 * (y / base));
-        rgb *= lerp(1.0, fill, foreground * indoor * exposure.y);
+        // Fade out past the road and before a handheld screen. The curve
+        // stays monotone, preserves hue and adds no light to pure black.
+        float shade = rcp(0.27 + 0.73 * (y / base));
+        float near_road = smoothstep(0.003, 0.012, z);
+        float recovery = (fill - 1.0) * foreground * indoor * exposure.y
+                       + (shade - 1.0) * near_road * exterior;
+        rgb *= 1.0 + world * recovery;
         return;
     }
     if (y <= 1.5 * base) return;
@@ -253,6 +277,6 @@ void filter_color(int2 p, inout float3 rgb, float4 room, float3 exposure) {
 void main(uint3 at : SV_DispatchThreadID) {
     if (any(at.xy >= size)) return;
     float4 c = scene.Load(int3(at.xy, 0));
-    filter_color(at.xy, c.rgb, cells[ROOM_INDEX], cells[ROOM_INDEX + 1 + queue_index].xyz);
+    filter_color(at.xy, c.rgb, cells[ROOM_INDEX], cells[ROOM_INDEX + 1 + queue_index]);
     clean[at.xy] = c;
 }

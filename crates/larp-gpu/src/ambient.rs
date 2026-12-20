@@ -681,6 +681,10 @@ void raise(uint3 at : SV_DispatchThreadID) {
     // Between the four points around, those at its own depth first; which
     // four is dithered a little.
     float outside = outdoor_share();
+    // In daylight the contact-shadow estimate can saturate under a
+    // vehicle or canopy. Keep a share of indirect bounce there without
+    // changing direct sunlight, closed rooms or unoccluded surfaces.
+    open += outside * 0.25 * (1.0 - open) * (1.0 - open);
     float2 g = (float2(p) + 0.5) / size * float2(PX, PY) - 0.5 + (noise - 0.5) * 0.5 * outside;
     int2 g0 = int2(floor(g));
     float2 f = g - float2(g0);

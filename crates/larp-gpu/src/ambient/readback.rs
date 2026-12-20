@@ -49,16 +49,17 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
     let glass_tint = (19 << 6) | (19 << 17) | (32 << 11) | (20 << 27);
     let surface = Surface::default();
 
-    for (sky, backlit, opening) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, true, true),
-        (true, false, true),
-        (true, true, false),
+    for (sky, backlit, opening, road) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (false, true, false, false),
+        (false, true, true, false),
+        (true, false, true, false),
+        (true, true, false, false),
+        (true, false, false, true),
     ] {
         let porch = sky && backlit;
-        eprintln!("scene sky={sky}, backlit={backlit}, opening={opening}");
+        eprintln!("scene sky={sky}, backlit={backlit}, opening={opening}, road={road}");
         let list = host.new_list()?;
         let cmd = &list.list;
         let (upload, ptr) = host
@@ -204,6 +205,16 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             }
             scene[DISPLAY] = grey(18);
             scene[DISPLAY + 1] = grey(10);
+            if road {
+                // Sunlit geometry below an open horizon. The same shadow
+                // value at three depths should change only in the foreground.
+                distances[..100 * 1280].fill(0);
+                scene[CENTER + 180..CENTER + 184]
+                    .copy_from_slice(&[grey(8), grey(9), grey(9), grey(9)]);
+                distances[CENTER + 180] = 0;
+                distances[CENTER + 181] = 0.001f32.to_bits();
+                distances[CENTER + 183] = 0.02f32.to_bits();
+            }
             // A warm shaft crossing a dark silhouette. The second half
             // models light loss in thick fog and an unaffected bright sign.
             for i in 0..STRIP {
@@ -511,8 +522,8 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 cmd.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 9);
                 cmd.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 8, 2, &back, 64);
             }
-            if backlit && opening {
-                // Repeat the identical glass/sky test with partial indoor weight.
+            if (backlit && opening) || road {
+                // Repeat the doorway and open road with partial indoor history.
                 // SAFETY: the extra float4 is in the upload allocation above.
                 change(&pass.cells, uav, dest);
                 unsafe {
@@ -590,7 +601,7 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             };
             let data =
                 std::slice::from_raw_parts(mapped.cast::<u32>().add(FULL), end - FULL).to_vec();
-            let mixed = if filtered.is_some() && backlit && opening {
+            let mixed = if filtered.is_some() && ((backlit && opening) || road) {
                 std::slice::from_raw_parts(mapped.cast::<u32>().add(TRANSITION), FULL + STRIP)
                     .to_vec()
             } else {
@@ -695,6 +706,20 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                     "dark subject stayed below half the room median"
                 );
                 assert_eq!(p[160], grey(12), "midtones changed");
+            } else if road {
+                eprintln!(
+                    "road red bits={:x}, {:x}, {:x}",
+                    p[182] & 2047, p[78] & 2047, p[5] & 2047
+                );
+                let mixed = &transition_pixels[CENTER..];
+                assert_eq!(mixed[74], grey(20), "indoor history darkened the horizon");
+                assert_eq!(mixed[78], p[78], "indoor history altered the road");
+                assert_eq!(p[180], grey(8), "dark sky changed");
+                assert_eq!(p[181], grey(9), "distant terrain changed");
+                assert_eq!(p[182], p[183], "different lift on adjacent road depths");
+                assert!(p[182] > grey(10) && p[182] < grey(11));
+                assert!(p[78] > grey(11) && p[78] < p[5] && p[5] < grey(12));
+                assert_eq!(p[160], grey(12), "road midtones changed");
             } else {
                 assert_eq!(p[5], grey(11));
                 assert_eq!(p[78], grey(10));
@@ -770,7 +795,12 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
             }
             if !backlit {
                 for x in 0..48 {
-                    assert_eq!(cleaned[GRAIN + x], grey(11 + (x % 2) as u32));
+                    let expected = if road && x % 2 == 0 {
+                        p[5]
+                    } else {
+                        grey(11 + (x % 2) as u32)
+                    };
+                    assert_eq!(cleaned[GRAIN + x], expected);
                 }
             }
             if backlit && opening && !sky {

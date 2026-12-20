@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.8.3] - 2026-12-20
+
+- Retain indirect light under strong outdoor occlusion. Use the existing HDR meter to recover shaded foreground detail in high-contrast daylight and reduce indoor highlight suppression over open horizons.
+- Add D3D12 checks for shadow ordering, dark sky, distant terrain, a close display and alternating wood grain. Preserve the 8.2 streaming preset and shader replacement set.
+
 ## [0.7.0-gtx1660.5-native.8.2] - 2026-12-20
 
 - Recover incomplete 2D textures and array slices from full reads even at a matching base mip. See [VODKA #4020](https://github.com/skuza-oss/vodka/pull/4020). Preserve short-read, shifted-layout and complete-source behavior.
