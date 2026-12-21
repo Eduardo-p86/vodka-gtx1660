@@ -8131,7 +8131,7 @@ impl Host {
     /// A list of the copy queue's for [`Host::copy_send`], open on one of
     /// this thread's copy allocators: one whose submission has finished, or
     /// a new one. [`keep_copy`] keeps it once it is closed and sent.
-    fn copy_list(&self) -> Option<Small> {
+    fn copy_list(&self) -> windows::core::Result<Small> {
         let finished = FINISHED.load(Ordering::Acquire);
         let kept = {
             let mut pool = COPY_LISTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -8143,19 +8143,29 @@ impl Host {
         };
         let list = match kept {
             Some(list) => list,
-            None => self.closed_list(crate::allocators::COPY)?,
-        };
-        match crate::submitzones::host(|| crate::allocators::open(crate::allocators::COPY, &list)) {
-            Ok(lease) => Some((lease, list)),
-            Err(e) => {
-                tracing::warn!(error = %e, "copy queue: no list");
-                None
+            None => {
+                crate::made::at("copy list", 0);
+                crate::allocators::closed_list(crate::allocators::COPY, &self.device)?
             }
+        };
+        let lease = crate::submitzones::host(|| crate::allocators::open(crate::allocators::COPY, &list))?;
+        Ok((lease, list))
+    }
+
+    fn recover_copy_storage(&self, count: usize, smaller: usize) -> bool {
+        // SAFETY: device status query only. Never replay work on a lost device.
+        if unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
+            return false;
         }
+        let finished = FINISHED.load(Ordering::Acquire);
+        COPY_LISTS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(n, ..)| *n > finished);
+        crate::allocators::trim_idle_copies();
+        tracing::warn!(count, smaller, "copy queue: out of memory before submission, retrying on another allocator");
+        true
     }
 
     /// Ahead of submission `number`'s lists, under the submission lock:
-    /// `copies` go to the copy queue in one list. For each destination byte
+    /// Copy commands go in bounded lists. For each destination byte
     /// only the last upload wins ([`copy_spans`]), so the list has disjoint
     /// writes. Separate sends keep their execution boundaries and order.
     /// Submission preparation signals the copy queue's fence once behind
@@ -8170,39 +8180,58 @@ impl Host {
         }
         let upload = |index: usize| copies[index].upload();
         let plan = copy_stream::prepare(copies.len(), upload);
-        if plan.is_empty() {
-            return;
-        }
-        let Some((lease, list)) = self.copy_list() else {
-            fail(format_args!("no list for the copy queue"));
-        };
-        let mut counts = [0; 2 * COPY_CLASSES];
-        // SAFETY: the list's last submission finished; the caller keeps the
-        // source and destination buffers alive until this one finishes.
-        let sent = unsafe {
-            crate::submitzones::host(|| -> windows::core::Result<()> {
-                plan.emit(upload, |index, at, offset, len| {
-                    let copy = &copies[index];
-                    list.CopyBufferRegion(copy.to.borrow(), at, copy.from.borrow(), offset, len);
-                    counts[2 * copy.class as usize] += 1;
-                    counts[2 * copy.class as usize + 1] += len;
-                });
-                list.Close()?;
-                crate::residency::execute(&self.copy_queue, &[Some((*list).clone())]);
+        let sent = copy_stream::send_bounded(
+            plan.len(),
+            |range| {
+                let (lease, list) = self.copy_list()?;
+                let mut counts = [0u64; 2 * COPY_CLASSES];
+                // SAFETY: this list is not in flight. The caller keeps the
+                // buffers alive through the entire submission, across batches.
+                let closed = unsafe {
+                    crate::submitzones::host(|| {
+                        plan.emit_range(range, upload, |index, at, offset, len| {
+                            let copy = &copies[index];
+                            list.CopyBufferRegion(copy.to.borrow(), at, copy.from.borrow(), offset, len);
+                            counts[2 * copy.class as usize] += 1;
+                            counts[2 * copy.class as usize + 1] += len;
+                        });
+                        list.Close()
+                    })
+                };
+                #[cfg(test)]
+                let closed = closed.and_then(|()| copy_stream::test_close());
+                if let Err(e) = closed {
+                    // D3D12 forbids Reset on a list whose Close failed. It was
+                    // never sent, so only this range may be recorded again.
+                    drop(list);
+                    lease.copy_recorded(None);
+                    return Err(e);
+                }
+                let commands = counts.iter().step_by(2).sum::<u64>() as usize;
+                lease.copy_recorded(Some(commands));
+                // SAFETY: closed successfully, both handles retained by keep_copy.
+                // No fallible operations may return to the retry loop past here.
+                unsafe {
+                    crate::submitzones::host(|| {
+                        crate::residency::execute(&self.copy_queue, &[Some((*list).clone())]);
+                    });
+                }
+                keep_copy(number, (lease, list));
+                for (counter, count) in COPY_COUNTS.iter().zip(counts) {
+                    if count != 0 {
+                        counter.fetch_add(count, Ordering::Relaxed);
+                    }
+                }
+                COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
+                COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
                 Ok(())
-            })
-        };
+            },
+            |count, smaller| self.recover_copy_storage(count, smaller),
+        );
         if let Err(e) = sent {
-            fail(format_args!("copies could not be sent on the copy queue ({e})"));
+            fail(format_args!("copy queue recording failed (submission {number}, {} uploads, {} spans, {e})",
+                              copies.len(), plan.len()));
         }
-        keep_copy(number, (lease, list));
-        for (counter, count) in COPY_COUNTS.iter().zip(counts) {
-            if count != 0 {
-                counter.fetch_add(count, Ordering::Relaxed);
-            }
-        }
-        COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
-        COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
     }
 
     /// Signals [`Host::copy_fence`] once behind any unsignalled copy-queue

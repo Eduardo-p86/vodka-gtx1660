@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.8.5] - 2026-12-21
+
+- Split resolved GPU uploads into bounded lists and rotate copy command allocators during long frames.
+- Recover from transient Direct3D 12 recording memory failures before submission. Discard the failed list and allocator, preserve in-flight work and retry the pending range with a finite budget.
+
 ## [0.7.0-gtx1660.5-native.8.4] - 2026-12-20
 
 - Detect high-contrast shade without a visible horizon, limit close foreground highlights and reduce the upper range of backlit windows in the existing HDR pass.

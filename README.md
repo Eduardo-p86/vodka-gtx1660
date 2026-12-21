@@ -23,6 +23,20 @@ $game = (Read-Host 'Game folder / Pasta do jogo').Trim('"')
 
 **PT-BR** Cada execução cria uma pasta em `%LOCALAPPDATA%\VODKA\logs` com as saídas, o código de saída e a localização dos registros de falha. Procure o erro antes da primeira mensagem `BacktraceBreakpad`. Remova caminhos pessoais, identificadores e URLs de envio dos trechos que compartilhar. Não publique arquivos de despejo de memória.
 
+## Native 8.5 — Copy queue recovery / Recuperação da fila de cópias
+
+**EN**
+
+This build addresses a crash while recording Direct3D 12 uploads (0x8007000E). VODKA now splits long copy lists after resolving overlapping writes. If recording runs out of memory, it discards the failed list, releases unused command storage and retries only the unsent range with a smaller batch. Work already submitted to the GPU keeps its original order.
+
+The retry limit prevents an endless loop. If memory remains exhausted or the device is lost, VODKA still stops and records the error. The update keeps the existing resolution, texture settings and XeSS options. No FPS increase is claimed.
+
+**PT-BR**
+
+Esta versão trata o fechamento por falta de memória ao gravar comandos de cópia no Direct3D 12 (0x8007000E). O VODKA divide listas longas depois de resolver gravações sobrepostas. Se faltar memória, ele descarta a lista que falhou, libera espaço de comandos ociosos e tenta novamente em lotes menores. Só o trecho pendente é reenviado. A GPU mantém a ordem dos comandos já recebidos.
+
+O número de tentativas é limitado. Se continuar faltando memória ou o dispositivo parar de responder, o VODKA encerra e registra a falha. A atualização mantém a resolução, as texturas e as opções do XeSS. O desempenho no jogo ainda precisa ser medido.
+
 ## Native Test 8.4 — Canopy shadows and texture fallback / Sombras sob árvores e recuperação de texturas
 
 ### English
@@ -249,10 +263,10 @@ Key modifications in this repository:
 
 **Testing alongside R5** — Extract the test ZIP into its own folder. Keep your current installation and settings for comparison.
 
-1. Download **`vodka-gtx1660-v0.7.0-r5-native.8.4-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.4).
+1. Download **`vodka-gtx1660-v0.7.0-r5-native.8.5-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.5).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.8.4-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.8.5-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -285,7 +299,7 @@ A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (i
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.8.4-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.4).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.8.5-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.5).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -337,7 +351,7 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.8.4-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.8.5-portable
 cargo build --locked --release -p larp
 ```
 

@@ -128,3 +128,58 @@ fn wait_for_marker(fence: &ID3D12Fence, value: u64) {
         std::thread::sleep(Duration::from_millis(1));
     }
 }
+
+#[test]
+#[ignore = "requires a D3D12 adapter with a copy queue"]
+fn hardware_copy_retry_reads_every_byte_and_keeps_prior_lists_alive() {
+    let host = host().expect("D3D12 adapter");
+    println!("D3D12 adapter: {}", adapter_name(host));
+    let _submission = host.submitted.lock().unwrap();
+    let number = FINISHED.load(Ordering::Acquire) + 1;
+    let n = 5 * copy_stream::LIST_LIMIT + 17;
+    let size = (n * 4) as u64;
+    let (src, ptr) = host.upload_buffer(Pool::Diagnostics, size).unwrap();
+    let dst = host.read_back_buffer(Pool::Diagnostics, size).unwrap();
+    let words: Vec<u32> = (0..n).map(|i| (i as u32).wrapping_mul(0x9317_7645)).collect();
+    // SAFETY: src is mapped for the entire upload, with no GPU use yet.
+    unsafe {
+        std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), ptr, size as usize);
+        src.Unmap(0, None);
+    }
+    let copies: Vec<_> = (0..n).map(|i| CopyUp {
+        class: CopyClass::Object,
+        from: &src,
+        to: &dst,
+        at: (i * 4) as u64,
+        offset: ((n - 1 - i) * 4) as u64,
+        len: 4,
+    }).collect();
+    let class = 2 * CopyClass::Object as usize;
+    let counts = || [class, class + 1, COPY_LIST_COUNT].map(|i| COPY_COUNTS[i].load(Ordering::Relaxed));
+    let before = counts();
+    // Block the first list while the following Close fails. Reusing its
+    // allocator prematurely would invalidate work still queued on the GPU.
+    let gate = QueueGate::on_queue(host, &host.copy_queue, Duration::from_secs(10));
+    copy_stream::FAIL_CLOSE_AT.with(|v| v.set(2));
+    host.copy_send(number, &copies);
+    copy_stream::FAIL_CLOSE_AT.with(|v| assert_eq!(v.get(), 0));
+    let after = counts();
+    assert_eq!(after[0] - before[0], n as u64);
+    assert_eq!(after[1] - before[1], size);
+    assert_eq!(after[2] - before[2], 10);
+    assert!(gate.is_closed());
+    host.signal_copies();
+    let mark = host.copy_sent.load(Ordering::Acquire);
+    drop(gate);
+    wait_for_marker(&host.copy_fence, mark);
+    let mut ptr = std::ptr::null_mut();
+    // SAFETY: all copies have completed and the resource covers n words.
+    unsafe {
+        dst.Map(0, None, Some(&mut ptr)).unwrap();
+        let result = std::slice::from_raw_parts(ptr.cast::<u32>(), n);
+        assert!(result.iter().eq(words.iter().rev()));
+        dst.Unmap(0, Some(&D3D12_RANGE::default()));
+    }
+    COPY_LISTS.lock().unwrap().retain(|(submission, ..)| *submission != number);
+    println!("{size} bytes verified across {} submitted lists", after[2] - before[2]);
+}

@@ -69,10 +69,10 @@ pub(super) fn prepare(n: usize, upload: impl Fn(usize) -> Upload) -> Plan {
 }
 
 impl Plan {
-    pub(super) fn is_empty(&self) -> bool {
+    pub(super) fn len(&self) -> usize {
         match self {
-            Self::Direct(n) => *n == 0,
-            Self::Spans(spans) => spans.is_empty(),
+            Self::Direct(n) => *n,
+            Self::Spans(spans) => spans.len(),
         }
     }
 
@@ -82,13 +82,24 @@ impl Plan {
         upload: impl Fn(usize) -> Upload,
         copy: impl FnMut(usize, u64, u64, u64),
     ) {
+        self.emit_range(0..self.len(), upload, copy);
+    }
+
+    // Slice the resolved plan, never the original writes: the last write
+    // to a byte must win even when it falls in a different command list.
+    pub(super) fn emit_range(
+        &self,
+        range: std::ops::Range<usize>,
+        upload: impl Fn(usize) -> Upload,
+        copy: impl FnMut(usize, u64, u64, u64),
+    ) {
         match self {
-            Self::Direct(n) => emit(
-                (0..*n).map(|i| (i, upload(i))),
+            Self::Direct(_) => emit(
+                range.map(|i| (i, upload(i))),
                 copy,
             ),
             Self::Spans(spans) => emit(
-                spans.iter().map(|span| {
+                spans[range].iter().map(|span| {
                     let mut c = upload(span.copy);
                     c.offset += span.from - c.at;
                     c.at = span.from;
@@ -120,6 +131,65 @@ fn emit(
         }
     }
     copy(first, current.at, current.offset, current.len);
+}
+
+// Bound command storage, not payload bytes. Large contiguous uploads
+// still need only one CopyBufferRegion. No staging allocation for batches.
+pub(super) const LIST_LIMIT: usize = 2048;
+const MAX_RETRIES: usize = 6;
+
+/// The callback must only return an error BEFORE ExecuteCommandLists.
+/// A successful range has been issued and must never be submitted again.
+pub(super) fn send_bounded(
+    len: usize,
+    mut submit: impl FnMut(std::ops::Range<usize>) -> windows::core::Result<()>,
+    mut recover: impl FnMut(usize, usize) -> bool,
+) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::E_OUTOFMEMORY;
+    let mut first = 0;
+    let mut limit = LIST_LIMIT;
+    let mut retries = 0;
+    let mut retried_single = false;
+    while first < len {
+        let count = (len - first).min(limit);
+        match submit(first..first + count) {
+            Ok(()) => {
+                first += count;
+                retried_single = false;
+            }
+            Err(e) => {
+                if e.code() != E_OUTOFMEMORY || retries == MAX_RETRIES || retried_single {
+                    return Err(e);
+                }
+                let smaller = count.div_ceil(2);
+                if !recover(count, smaller) {
+                    return Err(e);
+                }
+                retries += 1;
+                retried_single = count == 1;
+                limit = smaller;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAIL_CLOSE_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Inject at the exact pre-submit boundary without exhausting the test PC.
+#[cfg(test)]
+pub(super) fn test_close() -> windows::core::Result<()> {
+    FAIL_CLOSE_AT.with(|left| {
+        let n = left.get();
+        left.set(n.saturating_sub(1));
+        if n == 1 {
+            return Err(windows::Win32::Foundation::E_OUTOFMEMORY.into());
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -170,5 +240,94 @@ mod tests {
             }
         });
         assert_eq!(sent, [(12, 24, 48, 2), (14, 26, 56, 4)]);
+    }
+
+    #[test]
+    fn bounded_retry_never_replays_a_submitted_prefix() {
+        use windows::Win32::Foundation::E_OUTOFMEMORY;
+        let len = 3 * LIST_LIMIT + 7;
+        let mut accepted = Vec::new();
+        let mut attempts = 0;
+        let mut reductions = Vec::new();
+        send_bounded(
+            len,
+            |range| {
+                assert!(range.len() <= LIST_LIMIT);
+                attempts += 1;
+                if attempts == 2 || attempts == 4 {
+                    return Err(E_OUTOFMEMORY.into());
+                }
+                accepted.extend(range);
+                Ok(())
+            },
+            |before, after| {
+                reductions.push((before, after));
+                true
+            },
+        ).unwrap();
+        assert_eq!(reductions, [(2048, 1024), (1024, 512)]);
+        assert!(accepted.into_iter().eq(0..len));
+        send_bounded(0, |_| panic!(), |_, _| panic!()).unwrap();
+    }
+
+    #[test]
+    fn bounded_retry_stops_on_persistent_pressure_device_loss_or_other_error() {
+        use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY};
+        for (len, code, healthy, limit) in [
+            (1, E_OUTOFMEMORY, true, 2),
+            (LIST_LIMIT, E_OUTOFMEMORY, true, MAX_RETRIES + 1),
+            (LIST_LIMIT, E_OUTOFMEMORY, false, 1),
+            (LIST_LIMIT, E_INVALIDARG, true, 1),
+        ] {
+            let mut attempts = 0;
+            let failure = send_bounded(
+                len,
+                |_| {
+                    attempts += 1;
+                    Err(code.into())
+                },
+                |_, _| healthy,
+            ).unwrap_err();
+            assert_eq!(failure.code(), code);
+            assert_eq!(attempts, limit);
+        }
+    }
+
+    #[test]
+    fn bounded_retry_keeps_overlap_resolution_and_source_offsets() {
+        use windows::Win32::Foundation::E_OUTOFMEMORY;
+        let n = LIST_LIMIT + 11;
+        // An early full-width write is split by later one-byte edits.
+        let upload = |i: usize| Upload {
+            to: 1,
+            from: 2,
+            at: if i == 0 { 0 } else { (2 * i - 1) as u64 },
+            offset: if i == 0 { 3 } else { (4 * n + i) as u64 },
+            len: if i == 0 { 2 * n as u64 } else { 1 },
+            class: 0,
+        };
+        let plan = prepare(n + 1, upload);
+        assert!(matches!(plan, Plan::Spans(_)));
+        let mut first = true;
+        let mut sent = Vec::new();
+        send_bounded(
+            plan.len(),
+            |range| {
+                if first {
+                    first = false;
+                    return Err(E_OUTOFMEMORY.into());
+                }
+                plan.emit_range(range, upload, |_, at, source, size| {
+                    assert_eq!(at as usize, sent.len());
+                    sent.extend(source..source + size);
+                });
+                Ok(())
+            },
+            |_, _| true,
+        ).unwrap();
+        let expected = (0..2 * n).map(|i| {
+            if i % 2 == 0 { i + 3 } else { 4 * n + i.div_ceil(2) }
+        });
+        assert!(sent.into_iter().eq(expected.map(|v| v as u64)));
     }
 }

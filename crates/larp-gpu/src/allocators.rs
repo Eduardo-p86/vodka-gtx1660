@@ -64,6 +64,11 @@ struct State {
     /// In a thread's allocators for the frame ([`Taken`]): lists may still
     /// be opened on it.
     taken: bool,
+    /// Copy allocators may outlive long loading frames. Retire them at
+    /// a bounded recording cost, including a charge for each list.
+    copy_units: usize,
+    /// A failed recording must not poison the next list or allocator pool.
+    discard: bool,
     /// The last frame a list was opened on it, for the counts.
     frame: u64,
 }
@@ -83,6 +88,32 @@ pub(crate) struct Lease {
 }
 
 impl Lease {
+    /// Called by the recording thread, before relinquishing the recording.
+    /// On error retire this allocator permanently. Earlier submissions hold
+    /// their own leases and can still finish safely.
+    pub(crate) fn copy_recorded(&self, commands: Option<usize>) {
+        debug_assert_eq!(self.pooled.kind, COPY);
+        let mut state = lock(&self.pooled);
+        if let Some(count) = commands {
+            state.copy_units += count + 16;
+            if state.copy_units < 8192 {
+                return;
+            }
+        } else {
+            state.discard = true;
+        }
+        if state.taken {
+            TAKEN.with(|taken| {
+                let mut taken = taken.borrow_mut();
+                let pool = &mut taken.by_kind[COPY];
+                let at = pool.iter().position(|p| Arc::ptr_eq(p, &self.pooled)).unwrap();
+                pool.swap_remove(at);
+            });
+            state.taken = false;
+        }
+    }
+
+
     /// The list was closed: the allocator may take another list.
     pub(crate) fn closed(&self) {
         if self.recording.swap(false, Relaxed) {
@@ -98,7 +129,7 @@ impl Drop for Lease {
             self.pooled.recording.store(false, Release);
         }
         state.leases -= 1;
-        if state.leases == 0 && !state.taken {
+        if state.leases == 0 && !state.taken && !state.discard {
             drop(state);
             free(self.pooled.clone());
         }
@@ -111,6 +142,12 @@ fn lock(pooled: &Pooled) -> std::sync::MutexGuard<'_, State> {
 
 /// Allocators reset, with no list recorded from them, by kind.
 static FREE: Mutex<[Vec<Arc<Pooled>>; 3]> = Mutex::new([Vec::new(), Vec::new(), Vec::new()]);
+
+/// Release unused copy command storage under memory pressure. Keep one
+/// reset allocator available for the retry. Nothing in flight is touched.
+pub(crate) fn trim_idle_copies() {
+    FREE.lock().unwrap_or_else(|e| e.into_inner())[COPY].truncate(1);
+}
 
 /// Resets an allocator no lease and no thread holds and keeps it for reuse.
 /// (Nothing else can reach it: no thread takes it, no list is on it.)
@@ -219,7 +256,11 @@ fn open_with<T>(
         })?;
     let lease = Lease { pooled, recording: AtomicBool::new(true) };
     COUNTS[LISTS].fetch_add(1, Relaxed);
-    let made = with(&lease.pooled.allocator)?;
+    let made = with(&lease.pooled.allocator).inspect_err(|_| {
+        if kind == COPY {
+            lease.copy_recorded(None);
+        }
+    })?;
     Ok((lease, made))
 }
 
@@ -254,7 +295,11 @@ fn take(kind: usize, taken: bool) -> windows::core::Result<Arc<Pooled>> {
             Arc::new(Pooled { allocator, kind, recording: AtomicBool::new(false), state: Mutex::default() })
         }
     };
-    lock(&pooled).taken = taken;
+    {
+        let mut state = lock(&pooled);
+        state.taken = taken;
+        state.copy_units = 0;
+    }
     Ok(pooled)
 }
 
