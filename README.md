@@ -23,6 +23,24 @@ $game = (Read-Host 'Game folder / Pasta do jogo').Trim('"')
 
 **PT-BR** Cada execução cria uma pasta em `%LOCALAPPDATA%\VODKA\logs` com as saídas, o código de saída e a localização dos registros de falha. Procure o erro antes da primeira mensagem `BacktraceBreakpad`. Remova caminhos pessoais, identificadores e URLs de envio dos trechos que compartilhar. Não publique arquivos de despejo de memória.
 
+## Native 8.6 — Outdoor shadows / Sombras externas
+
+**EN**
+
+**Outdoor shadows under trees.** When most of a street is shaded, the old filter could treat the shadows as normal lighting. VODKA now looks for sunlight scattered across foliage at several points in the scene. It lifts shadow detail on nearby vehicles, boat hulls and pavement, then fades the correction with distance. It uses the existing HDR pass before upscaling.
+
+The 8.5 copy queue recovery remains in place. Resolution, textures, XeSS and frame generation settings are unchanged. Extract the complete ZIP and keep your existing profile and saves.
+
+**Verification.** 618 automated tests and seven separate hardware tests passed on a GTX 1660. In synthetic scenes, scattered sunlight triggered the correction. A concentrated patch, distant background and handheld screen did not. The appearance of the original street and in-game FPS still need confirmation.
+
+**PT-BR**
+
+**Sombras externas sob árvores.** Quando quase toda a rua estava na sombra, o filtro podia interpretar as áreas escuras como iluminação normal. Agora o VODKA identifica pontos de sol espalhados pela vegetação. O ajuste recupera detalhes em veículos próximos, cascos de barcos e no chão. A intensidade diminui com a distância. O cálculo usa a etapa HDR que já existia antes da ampliação da imagem.
+
+A recuperação da fila de cópias da 8.5 continua ativa. A atualização preserva a resolução, as texturas, o XeSS e a geração de quadros. Extraia o ZIP completo e mantenha seu perfil e seus saves.
+
+**Verificação.** Passaram 618 testes automáticos e sete testes separados numa GTX 1660. Em cenas simuladas, a luz espalhada ativou o ajuste. Uma mancha de luz concentrada, o fundo distante e a tela do celular não ativaram o efeito. A aparência da rua original e o FPS ainda precisam de confirmação em partida.
+
 ## Native 8.5 — Copy queue recovery / Recuperação da fila de cópias
 
 **EN**
@@ -263,10 +281,10 @@ Key modifications in this repository:
 
 **Testing alongside R5** — Extract the test ZIP into its own folder. Keep your current installation and settings for comparison.
 
-1. Download **`vodka-gtx1660-v0.7.0-r5-native.8.5-win64.zip`** and **`SHA256SUMS.txt`** from the [test release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.5).
+1. Download **`vodka-gtx1660-v0.7.0-r5-native.8.6-win64.zip`** and **`SHA256SUMS.txt`** from the [release](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.6).
 2. Verify the download integrity in PowerShell:
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.8.5-win64.zip
+   Get-FileHash -Algorithm SHA256 .\vodka-gtx1660-v0.7.0-r5-native.8.6-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to a writable folder outside your game directory (for example, `C:\VODKA-GTX1660`).
@@ -299,7 +317,7 @@ A R5 corrige o filtro de névoa nas etapas de difusão que o jogo usa de fato (i
 
 Quando o XeSS gera quadros e a memória está apertada, o VODKA deixa mais espaço livre antes de colocar cópias opcionais na VRAM. As novas verificações da névoa também têm custo na GPU. Para comparar o desempenho, use a mesma cena e acompanhe o tempo por quadro e o FPS renderizado, sem contar os quadros gerados.
 
-1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.8.5-win64.zip`** e **`SHA256SUMS.txt`** na [versão de teste](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.5).
+1. Baixe **`vodka-gtx1660-v0.7.0-r5-native.8.6-win64.zip`** e **`SHA256SUMS.txt`** na [versão publicada](https://github.com/Eduardo-p86/vodka-gtx1660/releases/tag/v0.7.0-gtx1660.5-native.8.6).
 2. Extraia o ZIP em uma pasta dedicada fora da pasta do jogo.
 3. No PowerShell, dentro da pasta extraída, baixe os runtimes necessários (D3D12 Agility SDK, FSR, Intel XeSS e SDL3):
    ```powershell
@@ -351,7 +369,7 @@ cargo test -p larp-gpu ambient
 cargo test -p larp-gpu shader_replace
 cargo test -p larp-gpu texheap
 cargo test -p larp-gpu card_most_caps_six_gb_gpus_and_respects_override
-set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.8.5-portable
+set VODKA_BUILD_ID=v0.7.0-gtx1660.5-native.8.6-portable
 cargo build --locked --release -p larp
 ```
 

@@ -49,7 +49,15 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
     let glass_tint = (19 << 6) | (19 << 17) | (32 << 11) | (20 << 27);
     let surface = Surface::default();
 
-    for (sky, backlit, opening, road) in [
+    #[derive(Clone, Copy, Debug)]
+    enum Yard {
+        Scattered,
+        Clustered,
+        Distant,
+        Handheld,
+    }
+    let yards = [Yard::Scattered, Yard::Clustered, Yard::Distant, Yard::Handheld];
+    for ((sky, backlit, opening, road), yard) in [
         (false, false, false, false),
         (true, false, false, false),
         (false, true, false, false),
@@ -58,7 +66,9 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
         (true, true, false, false),
         (true, false, false, true),
         (false, false, false, true),
-    ] {
+    ].into_iter().map(|scene| (scene, None))
+        .chain(yards.map(|test| ((false, false, false, false), Some(test))))
+    {
         let porch = sky && backlit;
         eprintln!("scene sky={sky}, backlit={backlit}, opening={opening}, road={road}");
         let list = host.new_list()?;
@@ -224,6 +234,67 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
                 distances[CENTER + 180] = 0;
                 distances[CENTER + 181] = 0.001f32.to_bits();
                 distances[CENTER + 183] = 0.02f32.to_bits();
+            }
+            if let Some(test) = yard {
+                // Shadow occupies the median itself. Keep the same number of
+                // bright samples and change only their spread or their depth.
+                eprintln!("yard={test:?}");
+                let leaf_z = match test {
+                    Yard::Distant => 0.001f32,
+                    Yard::Handheld => 0.25,
+                    _ => 0.012,
+                };
+                let lit = |x: usize, y: usize, w: usize, h: usize| {
+                    if matches!(test, Yard::Clustered) {
+                        x < w / 4 && y < h / 4
+                    } else {
+                        x % (w / 2) < w / 32
+                    }
+                };
+                let leaves = (11 << 6) | (12 << 17) | (10 << 27);
+                let subject = (13 << 6) | (12 << 17) | (11 << 27);
+                scene.fill(grey(8));
+                distances.fill(0.012f32.to_bits());
+                for y in 0..720 {
+                    for x in 0..1280 {
+                        let i = y * 1280 + x;
+                        if lit(x, y, 1280, 720) {
+                            scene[i] = leaves;
+                            distances[i] = leaf_z.to_bits();
+                        } else if (400..560).contains(&x) {
+                            scene[i] = subject;
+                            distances[i] = 0.05f32.to_bits();
+                        }
+                    }
+                }
+                // A dark car at two metres, a hull at about fifteen metres,
+                // pavement, unlit black, horizon, phone and warm foreground.
+                for (i, (color, z)) in [
+                    (grey(7), 0.05f32), (grey(7), 0.0065), (grey(8), 0.016),
+                    (0, 0.01), (grey(7), 0.001), (grey(7), 0.25),
+                    (subject, 0.05), (grey(9), 0.016), (grey(7), 0.004),
+                ].into_iter().enumerate() {
+                    scene[CENTER + 128 + i] = color;
+                    distances[CENTER + 128 + i] = z.to_bits();
+                }
+                // The 64x8 RGBA16F readback uses the same depth texture's
+                // top-left rectangle. This is the gameplay colour format.
+                for (i, pixel) in rgba.chunks_exact_mut(2).enumerate() {
+                    let (x, y) = (i % 64, i / 64);
+                    let at = y * 1280 + x;
+                    let (rg, b, z) = if lit(x, y, 64, 8) {
+                        (0x3000_2c00, 0x2800, leaf_z)
+                    } else if (20..28).contains(&x) {
+                        (0x3000_3400, 0x2c00, 0.05)
+                    } else if x == 18 {
+                        (0x1c00_1c00, 0x1c00, 0.0065)
+                    } else {
+                        (0x2000_2000, 0x2000, 0.012)
+                    };
+                    distances[at] = z.to_bits();
+                    pixel[0] = rg;
+                    pixel[1] = b | (0x3800 << 16);
+                }
             }
             // A warm shaft crossing a dark silhouette. The second half
             // models light loss in thick fog and an unaffected bright sign.
@@ -623,6 +694,32 @@ fn indoor_spikes_and_open_sky() -> windows::core::Result<()> {
         let (diffuse, rest) = result.split_at(FULL);
         let (miss, rest) = rest.split_at(HALF);
         let (screen, cleaned) = rest.split_at(HALF);
+        if let Some(test) = yard {
+            let p = &cleaned[CENTER + 128..];
+            let fp = &cleaned[FULL..FULL + FP16_WORDS];
+            let road = fp[2 * (7 * 64 + 16)] & 0xffff;
+            let hull = fp[2 * (7 * 64 + 18)] & 0xffff;
+            eprintln!("yard={test:?} car={}, hull={}, road={}, fp16={hull:#x}/{road:#x}",
+                      p[0] & 2047, p[1] & 2047, p[2] & 2047);
+            assert_eq!(p[3], 0, "black lifted");
+            assert_eq!(p[4], grey(7), "horizon changed");
+            assert_eq!(p[5], grey(7), "handheld contrast changed");
+            assert_eq!(p[6], (13 << 6) | (12 << 17) | (11 << 27), "foreground changed");
+            assert!(fp.chunks_exact(2).all(|px| px[1] >> 16 == 0x3800));
+            assert_eq!(fp[2 * (7 * 64 + 22)], 0x3000_3400);
+            if matches!(test, Yard::Scattered) {
+                assert_eq!(p[0], p[1]);
+                assert!(grey(8) < p[0] && p[0] < grey(9));
+                assert!(grey(9) < p[2] && p[2] < p[7] && p[7] < grey(10));
+                assert!(p[4] < p[8] && p[8] < p[1], "missing distance fade");
+                assert!((0x2001..0x2400).contains(&hull));
+                assert!((0x2401..0x2800).contains(&road));
+            } else {
+                assert_eq!(&p[..3], &[grey(7), grey(7), grey(8)]);
+                assert_eq!((hull, road), (0x1c00, 0x2000));
+            }
+            continue;
+        }
         // The canopy uses a different depth field and luminance distribution.
         // Check the surface pass separately from the indoor fog calibration.
         if road && !sky {

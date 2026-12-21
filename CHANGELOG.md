@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0-gtx1660.5-native.8.6] - 2026-12-21
+
+- Recover detail in shadow-dominated outdoor views by checking the spatial distribution of sunlit foliage in the existing HDR meter.
+- Extend depth-based fill to shaded pavement and hulls. Keep distant scenery and near displays out of the correction.
+- Exercise both R11G11B10 and RGBA16F with scattered light, a concentrated patch, a distant background and a near display.
+
 ## [0.7.0-gtx1660.5-native.8.5] - 2026-12-21
 
 - Split resolved GPU uploads into bounded lists and rotate copy command allocators during long frames.

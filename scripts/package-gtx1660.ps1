@@ -2,7 +2,7 @@
 .SYNOPSIS
 Packages the portable VODKA GTX 1660 Windows x64 release ZIP and SHA256SUMS.txt.
 .PARAMETER Version
-Release version string used in the ZIP filename (default 0.7.0-r5-native.8.5).
+Release version string used in the ZIP filename (default 0.7.0-r5-native.8.6).
 .PARAMETER ExpectedBuildId
 Expected VODKA-BUILD-ID string compiled into target\release\vodka.exe.
 .EXAMPLE
@@ -10,8 +10,8 @@ Expected VODKA-BUILD-ID string compiled into target\release\vodka.exe.
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.7.0-r5-native.8.5',
-    [string]$ExpectedBuildId = 'v0.7.0-gtx1660.5-native.8.5-portable'
+    [string]$Version = '0.7.0-r5-native.8.6',
+    [string]$ExpectedBuildId = 'v0.7.0-gtx1660.5-native.8.6-portable'
 )
 
 $ErrorActionPreference = 'Stop'
